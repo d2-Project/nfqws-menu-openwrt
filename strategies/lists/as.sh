@@ -198,7 +198,7 @@ menu_detail_as() {
 }
 
 menu_providers() {
-    local i p has_enabled has_disabled mark st_code choice target prov_name curr_st new_st prov as_name status
+    local i p has_enabled has_disabled mark st_code choice target prov_name curr_st new_st prov as_name status num p_name
     while true; do
         draw_header
         echo " AS:"

@@ -3,9 +3,12 @@
 * text=auto
 *.sh text eol=lf
 *.conf text eol=lf
+*.args text eol=lf
+*.lua text eol=lf
+*.list text eol=lf
+*.json text eol=lf
 *.yml text eol=lf
 *.md text eol=lf
-*.list text eol=lf
 strategies/dns_filter_* text eol=lf
 hosts text eol=lf
 domains_geohide text eol=lf

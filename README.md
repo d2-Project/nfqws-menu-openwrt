@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.4**)
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.5**)
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
 - Контрольные суммы: [`SHA256SUMS`](SHA256SUMS), [`strategies/blobs/SHA256SUMS`](strategies/blobs/SHA256SUMS)
@@ -376,6 +376,13 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.2.5
+
+- **Фиксы стратегий и блобов** — устранены критические ошибки с отсутствующими алиасами `--blob` (`fake_default_http` в `nzapret.conf`, `fake_default_tls` в `MartinBacker.conf`, `tls_clienthello_www_google_com` в `fake-tls-auto-alt4.conf`), приводившие к сбоям запуска nfqws2.
+- **Адаптация путей OpenWrt** — 67 стратегий `strategies/nfqws2/*.conf` переведены с `/opt/var/log/` на нативный `/var/log/`; 22 игровых профиля `game-profiles/*.args` переведены на `/etc/nfqws2/lists/`; 15 стратегий `strategies/nfqws1/*.conf` переведены на `/etc/nfqws/`.
+- **Утечки shell-переменных** — локализованы переменные `num` и `p_name` в `strategies/lists/as.sh` (`menu_providers`).
+- **LF-нормализация и .gitattributes** — добавлены маски `*.args`, `*.lua`, `*.json` в `.gitattributes` с явным `eol=lf`; пересобран `SHA256SUMS` (100% валидация).
 
 ### 0.2.4
 
