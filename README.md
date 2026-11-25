@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.5**)
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.6**)
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
 - Контрольные суммы: [`SHA256SUMS`](SHA256SUMS), [`strategies/blobs/SHA256SUMS`](strategies/blobs/SHA256SUMS)
@@ -68,7 +68,7 @@ wget -O /usr/bin/nfqws-menu.sh https://raw.githubusercontent.com/Dea1hwa1cher/nf
 wget -O /usr/bin/nfqws-menu.sh https://ghproxy.net/https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
-На OpenWrt 25.x+ с `apk` вместо `opkg install` используется `apk add curl wget-ssl` (или curl / wget из базы). После первого запуска создаётся symlink для быстрого старта:
+На OpenWrt 25.x+ с `apk` вместо `opkg install` используется `apk add curl ca-certificates` (пакет `wget-ssl` относится к `opkg`/Entware). После первого запуска создаётся symlink для быстрого старта:
 
 ```bash
 menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
@@ -170,7 +170,7 @@ menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
 0) Назад
 ```
 
-- **1–2** — зависимости (`ca-certificates`, `wget-ssl`), официальный репозиторий и установка пакета: нативный фид `https://nfqws.github.io/<repo>/openwrt` с GPG-ключом (opkg: `opkg-key add` .pub; apk: .pem в `/etc/apk/keys`). При v2, если стоит v1 — предложение удалить старый пакет. После установки — предложение поставить веб.
+- **1–2** — зависимости (`ca-certificates`, `curl`, а на `opkg` также `wget-ssl`), официальный репозиторий и установка пакета: нативный фид `https://nfqws.github.io/<repo>/openwrt` с GPG-ключом (opkg: `opkg-key add` .pub; apk: .pem в `/etc/apk/keys`). При v2, если стоит v1 — предложение удалить старый пакет. После установки — предложение поставить веб.
 - **3** — веб-интерфейс (lighttpd + PHP, порт **90**): `http://<IP-роутера>:90`. Ставится из нативного фида; логин/пароль — учётные данные root роутера (отключается в `/etc/nfqws_web.conf`: `enabled = false`).
 
 > Фикс TLS reasm с **NFQWS2 ≥ 1.3.1** входит в официальный пакет.
@@ -376,6 +376,17 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.2.6
+
+- **Порт обновлений из `rndnaame/nfqws-menu` под OpenWrt**:
+  - **Проверка Lua и защита списков**: добавлены `check_lua()`, `extract_lua_paths()`, `lua_file_present()` для `--lua-init=` (`.lua` / `.lua.gz`), `ensure_conf_list_files()` и чтение путей из активного конфига в `update_lists()` без перезаписи `auto.list`, `exclude-extra.list`, `ipset_exclude-extra.list` и `rkn.list`.
+  - **Исключение `rkn.list` в `NFQWS_ARGS_CUSTOM`**: `inject_rkn_into_mode_list()` добавляет `--hostlist-exclude=.../rkn.list` в IP-профили для OpenWrt-путей (`nfqws2` и `$FLOWSEAL_IPSET_ARGS` в `nfqws1` без поломки внешних переменных и кавычек); в `strategies/lists/user.list` `coursera.org` и `linuxserver.io` переведены в корневой вид с сохранением `project-athens.com`.
+  - **Встроенный `tg-ws-proxy-rs` (v1.4.1–v1.4.4)**: 6 вариантов пробы с `--cf-disable-tls` первыми, сохранение `--default-domains` при пустом `CF_DOMAIN` (с исправлением передачи `EXTRA_ARGS` в `probe`), портативный таймаут `_tgws_exec_timeout`, автоподбор свободного порта `1443 → 5443 → 8443` через `proc_running`, отказ от локальных бэкапов и запрос удаления (`remove_tg_ws_proxy_rs force`) при полном провале всех путей.
+  - **Anti-cache удалённых скриптов**: `?t=$(date +%s)` и вывод версии/хэша в `run_remote_sh()` с очисткой query только для CDN/ghproxy-зеркал в `github_alt_urls()` и проверкой доступности `/dev/tty`.
+- **Чистка, фиксы стратегий, утечек и трафика**:
+  - Удалены устаревшие Keenetic/merge-артефакты (`installer_antiscan.sh`, `installer_firc.sh`, `installer_tgws_rs.sh`, `installer_warpscout.sh`, `install-keenkit-vpn_20261012_2150.sh`, `nfqws2_fullsession.sh`, `nfqws-menu.sh.ours`/`.theirs`, дубликат `strategies/lua/custom_funcs.lua`).
+  - Доработаны стратегии `nfqws1`/`nfqws2`: добавлен недостающий блоб `quic_initial_4pda_to` и расширены L7-фильтры в `general.conf`, исправлены пути логов `/var/log/` и `MODE_LIST` по умолчанию в android-портах, рефакторинг `strategies/lua/zapret-custom.lua` с fallback TTL, обновлён `strategies/lists/as.sh` (поддержка `curl`/`uclient-fetch`/BusyBox `wget`, отключение `/16` расширения по умолчанию) и пересобран `SHA256SUMS`.
 
 ### 0.2.5
 

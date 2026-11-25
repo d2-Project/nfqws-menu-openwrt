@@ -4,15 +4,15 @@
 
 Подготовлены [@Nare51](https://github.com/Nare51) с использованием ИИ.
 
-В каталоге **63** `.conf`: **22** стандартных из Flowseal 1.10.4, **33** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.1.5, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`) и отдельные кастомные конфиги сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa` — не входят в комплект).
+В каталоге **69** `.conf`: **22** стандартных из Flowseal 1.10.4, **33** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.1.5, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`) и **6** отдельных кастомных конфигов сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa`).
 
 Формат соответствует службе nfqws2: `NFQWS_BASE_ARGS`, `NFQWS_ARGS`, `NFQWS_ARGS_QUIC`, `NFQWS_ARGS_UDP`, `MODE_LIST` / `MODE_ALL` / `MODE_AUTO`, `NFQWS_EXTRA_ARGS`, `NFQWS_ARGS_IPSET`, `NFQWS_ARGS_CUSTOM` и служебные настройки. Отдельный run.sh не нужен.
 
 ## Что заложено в стандартные конфиги
 
-- `ISP_INTERFACE="eth3"`, `IPV6_ENABLED=0`, `POLICY_NAME="nfqws"`, `POLICY_EXCLUDE=0` (поправьте интерфейс под свой роутер).
+- `ISP_INTERFACE="eth3"`, `IPV6_ENABLED=0` (в кастомных и android-портах встречается `IPV6_ENABLED=1`), `POLICY_NAME="nfqws"`, `POLICY_EXCLUDE=0` (поправьте интерфейс под свой роутер).
 - `NFQUEUE_NUM=300`, `USER=nobody`, `CONFIG_VERSION=1`.
-- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_ALL"`.
+- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_LIST"`.
 - TCP/UDP-порты из образца, включая **853** (DNS).
 - Три DNS-профиля в `NFQWS_ARGS_CUSTOM` (домены / IP / методы).
 - Lua: `zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua` из `strategies/lua/` (официальные библиотеки bol-van/zapret2 v1.0.7, Lua API 6). Для `altorder=1` нужен также `flowseal-compat.lua`.
@@ -33,7 +33,7 @@
 - Порты kinlay0 с именами, уже занятыми Flowseal (`EXP`, `FAKE TLS AUTO`, `SIMPLE FAKE*`), сохранены как `k0-*.conf` — исходные конфиги не затирались.
 - Для kinlay0 добавлены полные блобы `tls_clienthello_firpo_ru.bin` (1830 Б), `tls_clienthello_retext_ai.bin` (1783 Б), `tls_clienthello_steam_chat_com_full.bin` (1889 Б) и `tls_clienthello_teamspeak_com_full.bin` (1892 Б). Заглушки 1100 Б, используемые старыми конфигами, не тронуты.
 - `circular` / `circular1`: профиль `ip tls` **не разделён** на 8443 и 80/443 — в нём находятся `--lua-desync=circular` и теги `strategy=N`, дублирование профиля нарушило бы ротацию. `ch_clone` — динамический ключ `tls_client_hello_clone`, а не файл блоба.
-- Порты из `nfqws2-android` используют кастомные Lua (`zapret-custom.lua`, `custom_funcs.lua`) и списки `ipset_warp.list` / `ipset_twitter.list`; файлы перенесены в `strategies/lua/` и `strategies/lists/`. Пути `$LUA_DIR`/`$BLOBS_DIR`/`$LISTS_DIR`/`$LOG_DIR` заменены на `/etc/nfqws2/...` и `/opt/var/log`. `ACTIVE_DISCORD_UDP.bin` / `discord_udp.bin` заменены на идентичный по хэшу `quic_initial_steamcommunity_com.bin`.
+- Порты из `nfqws2-android` используют списки `ipset_warp.list` / `ipset_twitter.list` (и `zapret-custom.lua` для `fake_disorder.conf`); файлы перенесены в `strategies/lua/` и `strategies/lists/`. Пути `$LUA_DIR`/`$BLOBS_DIR`/`$LISTS_DIR`/`$LOG_DIR` переведены на OpenWrt (`/etc/nfqws2/...` и `/var/log`). `ACTIVE_DISCORD_UDP.bin` / `discord_udp.bin` заменены на идентичный по хэшу `quic_initial_steamcommunity_com.bin`.
 
 ## Таблица стратегий
 
@@ -95,22 +95,22 @@
 | general (SIMPLE FAKE ALT).bat | `simple_fake_alt.conf` | только fake, badseq +2 |
 | general (SIMPLE FAKE ALT2).bat | `simple_fake_alt2.conf` | только fake (max.ru), ts |
 | `strategies/anti_throttle.conf` (android) | `anti_throttle.conf` | Zephyron: fake + multisplit + udplen |
-| `strategies/fake_disorder.conf` (android) | `fake_disorder.conf` | TheFirstNoob: fake + fake_disorder + multisplit + tls_fake_disorder; нужен кастомный Lua |
+| `strategies/fake_disorder.conf` (android) | `fake_disorder.conf` | TheFirstNoob: fake + fake_disorder + multisplit + tls_fake_disorder (`zapret-custom.lua`) |
 | `strategies/nzapret.conf` (android) | `nzapret.conf` | nfqws2-android: fake + multisplit |
-| `strategies/rostelecom.conf` (android) | `rostelecom.conf` | Flowseal/zapretgui: fake + hostfakesplit + multidisorder; нужен кастомный Lua |
-| `strategies/universal_v12.conf` (android) | `universal_v12.conf` | Zephyron: fake + multidisorder + multisplit + udplen; нужен кастомный Lua |
-| `strategies/universal_v13.conf` (android) | `universal_v13.conf` | RixyPow: fake + multidisorder + multisplit + udplen; нужен кастомный Lua |
-| `strategies/z2r_rocket.conf` (android) | `z2r_rocket.conf` | IndeecFOX: fake + multidisorder + multisplit + udplen; нужен кастомный Lua |
+| `strategies/rostelecom.conf` (android) | `rostelecom.conf` | Flowseal/zapretgui: fake + hostfakesplit + multidisorder |
+| `strategies/universal_v12.conf` (android) | `universal_v12.conf` | Zephyron: fake + multidisorder + multisplit + udplen |
+| `strategies/universal_v13.conf` (android) | `universal_v13.conf` | RixyPow: fake + multidisorder + multisplit + udplen |
+| `strategies/z2r_rocket.conf` (android) | `z2r_rocket.conf` | IndeecFOX: fake + multidisorder + multisplit + udplen |
 | `strategies/z_attacker.conf` (android) | `z_attacker.conf` | GAME-OVER-op: fake + synack + wsize |
 
 ## Как ставить (через меню или вручную)
 
-1. Бэкап текущего `/opt/etc/nfqws2/nfqws2.conf` и своих списков.
-2. Blobs из `strategies/blobs/` → `/opt/etc/nfqws2/blobs/` (меню при применении стратегии обычно предлагает недостающие).
-3. Lua из `strategies/lua/` → `/opt/etc/nfqws2/lua/` (версия библиотек должна соответствовать установленному nfqws2 / zapret2; не подменяйте «чужой» major вслепую).
+1. Бэкап текущего `/etc/nfqws2/nfqws2.conf` и своих списков.
+2. Blobs из `strategies/blobs/` → `/etc/nfqws2/blobs/` (меню при применении стратегии обычно предлагает недостающие).
+3. Lua из `strategies/lua/` → `/etc/nfqws2/lua/` (версия библиотек должна соответствовать установленному nfqws2 / zapret2; не подменяйте «чужой» major вслепую).
 4. Списки: не затирайте свои `rkn.list`, `auto.list`, `user.list` и exclude пустыми шаблонами. При необходимости объедините домены из комплектных `user.list` / `google.list` со своими.
-5. Один выбранный `.conf` → `/opt/etc/nfqws2/nfqws2.conf` (через пункт меню «Выбор стратегии» или вручную). Поправьте `ISP_INTERFACE`.
-6. `/opt/etc/init.d/S51nfqws2 restart`
+5. Один выбранный `.conf` → `/etc/nfqws2/nfqws2.conf` (через пункт меню «Выбор стратегии» или вручную). Поправьте `ISP_INTERFACE`.
+6. `/etc/init.d/nfqws2-keenetic restart` (OpenWrt) или `/opt/etc/init.d/S51nfqws2 restart` (Entware)
 
 Не запускайте несколько стратегий одновременно.
 
@@ -166,7 +166,7 @@ sh strategies/verification/check-on-device.sh /opt/etc/nfqws2/nfqws2.conf --inte
 
 1. **`ts`-фулинг за роутером.** Правит TSval; timestamps генерирует клиентская ОС. На Windows по умолчанию выключены — на клиенте: `netsh interface tcp set global timestamps=enabled`. Стратегии с `ts`: `alt`, `alt3`, `alt9`–`alt12`, `exp`, `fake_tls_auto_alt3`, `simple_fake`, `simple_fake_alt2`.
 
-2. **Порядок профилей.** Служба nfqws2-keenetic собирает командную строку с приоритетом CUSTOM. Поэтому Google, Discord-media, DNS и IP-профили вынесены в `NFQWS_ARGS_CUSTOM`. Из‑за `MODE_ALL` область общего профиля шире, чем у исходных BAT с hostlist; IPv6 в комплекте выключен.
+2. **Порядок профилей.** Служба nfqws2-keenetic собирает командную строку с приоритетом CUSTOM. Поэтому Google, Discord-media, DNS и IP-профили вынесены в `NFQWS_ARGS_CUSTOM`. По умолчанию активен `MODE_LIST` (домены из списков); в стандартных Flowseal-конфигах IPv6 выключен (`IPV6_ENABLED=0`).
 
 3. **Game Filter** выключен. Фрагменты — `game-profiles/*.args`. Диапазон 1024–65535 при включении нужно ставить **после** основных профилей и расширить `TCP_PORTS`/`UDP_PORTS`, иначе CUSTOM «съест» чужой трафик.
 

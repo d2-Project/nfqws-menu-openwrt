@@ -40,15 +40,27 @@ update_conf_status() {
     rm -f "$conf_tmp"
 }
 
-# Check installed utils
-if command -v wget >/dev/null 2>&1; then
-    FETCHER="wget -q -T 10 --timeout=30 -O -"
-elif command -v uclient-fetch >/dev/null 2>&1; then
-    FETCHER="uclient-fetch -q -T 10 -O -"
-else
-    echo "Error: please install wget or uclient-fetch" >&2
+# Check installed utils and fetch stdout safely
+fetch_url() {
+    local url="$1"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 -m 30 "$url"
+    elif command -v uclient-fetch >/dev/null 2>&1; then
+        uclient-fetch -q -T 10 -O - "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        # BusyBox wget only supports -T N (GNU --timeout=30 breaks on OpenWrt)
+        wget -q -T 10 -O - "$url"
+    else
+        return 1
+    fi
+}
+
+if ! command -v curl >/dev/null 2>&1 && ! command -v uclient-fetch >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    echo "Error: please install curl, uclient-fetch, or wget" >&2
     exit 1
 fi
+
+USE_MASK16=0
 
 # Colors
 if [ -t 1 ]; then
@@ -137,8 +149,17 @@ mask_16() {
     '
 }
 
+# Optional /16 widening (disabled by default to avoid collateral hoster IPs)
+apply_cidr_filter() {
+    if [ "${USE_MASK16:-0}" = "1" ]; then
+        mask_16
+    else
+        cat
+    fi
+}
+
 get_providers() {
-    cut -d':' -f1 "$CONF_FILE" | grep -v '^#' | sort -u
+    awk -F':' '!/^[[:space:]]*(#|$)/ && $1 != "" { print $1 }' "$CONF_FILE" | sort -u
 }
 
 menu_detail_as() {
@@ -178,8 +199,12 @@ menu_detail_as() {
             [dD])
                 update_conf_status "prov" "$target_prov" "" "0"
                 ;;
-            *)
-                target=$(grep "^${choice}:" "$SUB_IDX" 2>/dev/null)
+            [0-9]*)
+                target=""
+                case "$choice" in
+                    *[!0-9]*|"") ;;
+                    *) target=$(grep -F "${choice}:" "$SUB_IDX" 2>/dev/null | awk -F':' -v id="$choice" '$1 == id { print; exit }') ;;
+                esac
                 if [ -n "$target" ]; then
                     as_name=$(echo "$target" | cut -d':' -f2)
                     curr_st=$(echo "$target" | cut -d':' -f3)
@@ -249,8 +274,12 @@ menu_providers() {
                 update_conf_status "all" "" "" "0"
                 ;;
             t*)
-                num=$(echo "$choice" | sed 's/^t//')
-                target=$(grep "^${num}:" "$PROV_IDX" 2>/dev/null)
+                num=${choice#t}
+                target=""
+                case "$num" in
+                    *[!0-9]*|"") ;;
+                    *) target=$(awk -F':' -v id="$num" '$1 == id { print; exit }' "$PROV_IDX" 2>/dev/null) ;;
+                esac
                 if [ -n "$target" ]; then
                     p_name=$(echo "$target" | cut -d':' -f2)
                     st_code=$(echo "$target" | cut -d':' -f3)
@@ -263,8 +292,11 @@ menu_providers() {
                 fi
                 ;;
             *)
-
-                target=$(grep "^${choice}:" "$PROV_IDX" 2>/dev/null)
+                target=""
+                case "$choice" in
+                    *[!0-9]*|"") ;;
+                    *) target=$(awk -F':' -v id="$choice" '$1 == id { print; exit }' "$PROV_IDX" 2>/dev/null) ;;
+                esac
                 if [ -n "$target" ]; then
                     p_name=$(echo "$target" | cut -d':' -f2)
                     menu_detail_as "$p_name"
@@ -285,7 +317,12 @@ run_download_z2k() {
     echo " Download from Z2K..."
     echo " ------------------------------------------------"
 
-    $FETCHER "$DOWNLOAD_URL_Z2K" | awk '!/^#/ && !/:/ && NF>=2 {print $2}' | sort -u > "$new_file"
+    fetch_url "$DOWNLOAD_URL_Z2K" | awk '
+      !/^[[:space:]]*(#|$)/ && !/:/ {
+        tok = (NF >= 2 && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) ? $2 : $1
+        if (tok ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) print tok
+      }
+    ' | sort -u > "$new_file"
 
     if [ -s "$new_file" ]; then
         mv -f "$new_file" "$output_file"
@@ -319,7 +356,7 @@ run_download_all_as() {
 
     for as in $all_as_list; do
         echo " Download - $as..."
-        $FETCHER "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
+        fetch_url "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
         echo "" >> "$temp_file"
     done
 
@@ -327,7 +364,7 @@ run_download_all_as() {
     echo " Optimize ipset list..."
     if [ -s "$temp_file" ]; then
         grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$temp_file" \
-            | mask_16 \
+            | apply_cidr_filter \
             | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
             | merge_cidrs > "$new_file"
     fi
@@ -371,12 +408,13 @@ run_download_providers() {
             echo " Download: $prov"
             for as in $as_list; do
                 echo " Download $as..."
-                $FETCHER "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
+                fetch_url "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
+                echo "" >> "$temp_file"
             done
 
             if [ -s "$temp_file" ]; then
                 grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$temp_file" \
-                    | mask_16 \
+                    | apply_cidr_filter \
                     | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
                     | merge_cidrs > "$new_file"
             fi
@@ -403,10 +441,13 @@ run_download_providers() {
 # Main menu
 while true; do
     draw_header
+    mask_lbl="OFF (exact CIDR)"
+    [ "$USE_MASK16" = "1" ] && mask_lbl="ON (/16 widen)"
     echo " 1) Download all AS Z2K ipset_as.list"
     echo " 2) Download all AS ipset_as.list"
     echo " 3) Download ipset_as_<provider>.list"
     echo " 4) Select AS"
+    echo " 5) Toggle /16 aggregation [$mask_lbl]"
     echo " 0) Exit"
     echo ""
     printf " Enter: "
@@ -417,6 +458,7 @@ while true; do
         2) run_download_all_as ;;
         3) run_download_providers ;;
         4) menu_providers ;;
+        5) [ "$USE_MASK16" = "1" ] && USE_MASK16=0 || USE_MASK16=1 ;;
         0) clear; exit 0 ;;
     esac
 done

@@ -12,7 +12,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.2.5"
+SCRIPT_VERSION="0.2.6"
 
 RAW_BASE="https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main"
 STRATEGIES_API="https://api.github.com/repos/Dea1hwa1cher/nfqws-menu-openwrt/contents/strategies"
@@ -336,7 +336,7 @@ confirm_yes() {
 confirm_no() {
   ask "${1:-Continue?} [y/N]: "
   local ans=''
-  read_menu ans
+  read_menu ans || return 1
   case "$ans" in y|Y|д|Д) return 0 ;; esac
   return 1
 }
@@ -361,8 +361,10 @@ list_up_fallback_ifaces() {
   done
 }
 
-# Локальный кэш загрузок (offline / при блокировке GitHub)
+# Постоянный offline-кэш стратегий (на случай блокировки GitHub)
 CACHE_DIR="${CONF_BASE_DIR}/nfqws-menu"
+# Волатильный кэш (обновления, списки) — в RAM (/tmp), чтобы не изнашивать flash
+RUNTIME_CACHE_DIR="/tmp/nfqws-menu"
 
 cache_strategy_path() {
   # $1=ver(1|2) $2=имя.conf или default
@@ -395,7 +397,7 @@ list_strategies_from_cache() {
 # Печатает по одному URL на строку; исходный — первым.
 github_alt_urls() {
   # Порядок: оригинал → CDN → ghproxy (мёртвый proxy не первым)
-  local url="$1" rest owner repo ref path_rest
+  local url="$1" rest owner repo ref path_rest cdn_path
 
   case "$url" in
     https://raw.githubusercontent.com/*)
@@ -408,10 +410,14 @@ github_alt_urls() {
           refs/heads/*) ref="${ref#refs/heads/}" ;;
           refs/tags/*)  ref="${ref#refs/tags/}" ;;
         esac
+        # cache-bust query (?t=…) оставляем только для raw.githubusercontent.com;
+        # для jsDelivr/ghproxy query убираем, чтобы CDN не ломали путь.
+        cdn_path="$path_rest"
+        case "$cdn_path" in *\?*) cdn_path="${cdn_path%%\?*}" ;; esac
         printf '%s\n' "https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path_rest}"
-        printf '%s\n' "https://fastly.jsdelivr.net/gh/${owner}/${repo}@${ref}/${path_rest}"
-        printf '%s\n' "https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${path_rest}"
-        printf '%s\n' "https://ghproxy.net/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path_rest}"
+        printf '%s\n' "https://fastly.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
+        printf '%s\n' "https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
+        printf '%s\n' "https://ghproxy.net/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${cdn_path}"
         return 0
       fi
       ;;
@@ -691,25 +697,25 @@ file_sha256() {
   fi
 }
 
+# 0 = кэш-файл не пуст и моложе $2 сек (fallback на свежий, если нет stat/date -r)
+_cache_is_fresh() {
+  local f="$1" ttl="$2" now age
+  [ -f "$f" ] && [ -s "$f" ] || return 1
+  now=$(date +%s 2>/dev/null || echo 0)
+  if age=$(stat -c %Y "$f" 2>/dev/null); then
+    [ $((now - age)) -lt "$ttl" ] && return 0
+  elif age=$(date -r "$f" +%s 2>/dev/null); then
+    [ $((now - age)) -lt "$ttl" ] && return 0
+  else
+    return 0
+  fi
+  return 1
+}
+
 # Скачать/обновить кэш SHA256SUMS (TTL ~1ч). Не фатально при ошибке сети.
 ensure_blobs_sha256sums() {
-  local ttl=3600 now age tmp
-  now=$(date +%s 2>/dev/null || echo 0)
-  if [ -f "$BLOBS_SHA256SUMS_CACHE" ] && [ -s "$BLOBS_SHA256SUMS_CACHE" ]; then
-    # mtime кэша
-    if age=$(stat -c %Y "$BLOBS_SHA256SUMS_CACHE" 2>/dev/null); then
-      if [ $((now - age)) -lt "$ttl" ]; then
-        return 0
-      fi
-    elif age=$(date -r "$BLOBS_SHA256SUMS_CACHE" +%s 2>/dev/null); then
-      if [ $((now - age)) -lt "$ttl" ]; then
-        return 0
-      fi
-    else
-      # нет stat — считаем кэш свежим, пока файл есть
-      return 0
-    fi
-  fi
+  local tmp
+  _cache_is_fresh "$BLOBS_SHA256SUMS_CACHE" 3600 && return 0
   tmp="${BLOBS_SHA256SUMS_CACHE}.tmp.$$"
   if download_file "$BLOBS_SHA256SUMS_URL" "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$BLOBS_SHA256SUMS_CACHE"; then
     return 0
@@ -768,10 +774,16 @@ _run_remote_sh_restore_traps() {
 }
 
 run_remote_sh() {
-  local url="$1" min_bytes="${2:-8000}" tmp rc=0 _rpid=""
+  local url="$1" min_bytes="${2:-8000}" tmp rc=0 _rpid="" ver="" h="" sz=""
   shift 2 2>/dev/null || shift $#
   _kill_stale_remote_sh
   tmp="/tmp/nfqws-remote-$$.sh"
+  # anti-cache: raw.githubusercontent.com иногда отдаёт старый main
+  case "$url" in
+    *raw.githubusercontent.com/*)
+      url="${url%%\?*}?t=$(date +%s)"
+      ;;
+  esac
   # при HUP/INT/TERM/EXIT — гарантированно убить дочерний remote, иначе остаются зомби sh
   trap 'if [ -n "${_rpid:-}" ]; then kill -9 "$_rpid" 2>/dev/null || true; fi; rm -f /tmp/nfqws-remote-$$.sh 2>/dev/null; _run_remote_sh_restore_traps' EXIT HUP INT TERM
 
@@ -782,9 +794,25 @@ run_remote_sh() {
     return 1
   fi
 
+  # Логируем реально скачанную версию/хэш (видно свежий скрипт или кэш CDN)
+  ver=$(sed -n 's/^INSTALLER_VERSION="\([^"]*\)".*/\1/p' "$tmp" 2>/dev/null | head -1)
+  if [ -z "$ver" ]; then
+    ver=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$tmp" 2>/dev/null | head -1)
+  fi
+  h=$(file_sha256 "$tmp" 2>/dev/null | cut -c1-12 || true)
+  if [ -z "$h" ]; then
+    h=$(md5sum "$tmp" 2>/dev/null | awk '{print $1}' | cut -c1-12 || true)
+  fi
+  sz=$(wc -c < "$tmp" 2>/dev/null | tr -d ' \r\n' || true)
+  if [ -n "$ver" ]; then
+    info "Скачан скрипт: v${ver}  hash:${h:-?}  ${sz:-?} байт"
+  else
+    info "Скачан скрипт: hash:${h:-?}  ${sz:-?} байт (без метки версии)"
+  fi
+
   # Полный tty — иначе интерактив (awg-menu и т.п.) не поднимается
   # фон + wait: гарантированный kill по PID при обрыве или отмене
-  if [ -c /dev/tty ]; then
+  if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
     sh "$tmp" "$@" < /dev/tty > /dev/tty 2>&1 &
     _rpid=$!
   else
@@ -903,12 +931,13 @@ ensure_openwrt_feed_key() {
     info "Ключ фида $feed установлен: $pem"
     return 0
   fi
-  local key_file="/tmp/nfqws-feed.pub" rc=0
+  local key_file="/tmp/nfqws-feed.pub.$$" rc=0
   if ! command -v opkg-key >/dev/null 2>&1; then
     error "opkg-key не найден — установка подписанных пакетов OpenWrt невозможна."
     return 1
   fi
   if ! download_file "https://nfqws.github.io/$feed/openwrt/$feed.pub" "$key_file"; then
+    rm -f "$key_file"
     error "Не удалось скачать GPG-ключ фида $feed."
     return 1
   fi
@@ -922,10 +951,11 @@ ensure_openwrt_feed_key() {
   return 0
 }
 
-# Перезапуск init-скрипта, если есть
+# Перезапуск init-скрипта; возвращает реальный код ошибки restart/отсутствия скрипта
 service_restart() {
   local init="$1"
-  [ -x "$init" ] && "$init" restart 2>/dev/null || true
+  [ -x "$init" ] || return 1
+  "$init" restart >/dev/null 2>&1
 }
 
 # Бэкап файла с меткой времени
@@ -1572,8 +1602,14 @@ nfqws_lists_dir() {
 install_deps() {
   info "Установка зависимостей..."
   pkg_update
-  pkg_install ca-certificates wget-ssl curl 2>/dev/null || true
-  pkg_remove wget-nossl 2>/dev/null || true
+  pkg_install ca-certificates curl 2>/dev/null || {
+    pkg_install ca-certificates 2>/dev/null || true
+    pkg_install curl 2>/dev/null || true
+  }
+  if [ "$(pkg_backend)" = "opkg" ]; then
+    pkg_install wget-ssl 2>/dev/null || true
+    pkg_remove wget-nossl 2>/dev/null || true
+  fi
 }
 
 ask_web_install() {
@@ -1709,20 +1745,32 @@ install_package_direct() {
     info "Актуальная версия: ${ver}"
   fi
 
+  local min_sz=100000 fn_alt fn_list
+  [ "$pkg" = "nfqws-keenetic-web" ] && min_sz=10000
+
   fn="${pkg}_${ver#v}_all_openwrt.${ext}"
-  dest="/tmp/${fn}"
+  dest="/tmp/nfqws-pkg-${pkg}-$$.${ext}"
   rm -f "$dest"
 
   info "Скачивание пакета ${fn}..."
-  url1="https://ghproxy.net/https://github.com/${repo}/releases/download/v${ver#v}/${fn}"
-  url2="https://github.com/${repo}/releases/download/v${ver#v}/${fn}"
-  url3="https://nfqws.github.io/${pkg}/openwrt/${pkg}_${ver#v}_all.${ext}"
+  if [ "$ext" = "apk" ]; then
+    fn_alt="${pkg}-${ver#v}_noarch.${ext}"
+    fn_list="$fn $fn_alt ${pkg}-${ver#v}.${ext}"
+  else
+    fn_list="$fn"
+  fi
 
-  for u in "$url1" "$url2" "$url3"; do
-    if download_file "$u" "$dest" progress min=200000; then
-      dl_ok=1
-      break
-    fi
+  for cand in $fn_list; do
+    url1="https://ghproxy.net/https://github.com/${repo}/releases/download/v${ver#v}/${cand}"
+    url2="https://github.com/${repo}/releases/download/v${ver#v}/${cand}"
+    url3="https://nfqws.github.io/${pkg}/openwrt/${cand}"
+    url4="https://nfqws.github.io/${pkg}/openwrt/${pkg}_${ver#v}_all.${ext}"
+    for u in "$url1" "$url2" "$url3" "$url4"; do
+      if download_file "$u" "$dest" progress "min=${min_sz}"; then
+        dl_ok=1
+        break 2
+      fi
+    done
   done
 
   if [ "$dl_ok" -ne 1 ] || [ ! -f "$dest" ]; then
@@ -1846,17 +1894,8 @@ REPO_SHA256SUMS_URL="${RAW_BASE}/SHA256SUMS"
 REPO_SHA256SUMS_CACHE="/tmp/nfqws-repo-SHA256SUMS"
 
 ensure_repo_sha256sums() {
-  local ttl=3600 now age tmp
-  now=$(date +%s 2>/dev/null || echo 0)
-  if [ -f "$REPO_SHA256SUMS_CACHE" ] && [ -s "$REPO_SHA256SUMS_CACHE" ]; then
-    if age=$(stat -c %Y "$REPO_SHA256SUMS_CACHE" 2>/dev/null); then
-      [ $((now - age)) -lt "$ttl" ] && return 0
-    elif age=$(date -r "$REPO_SHA256SUMS_CACHE" +%s 2>/dev/null); then
-      [ $((now - age)) -lt "$ttl" ] && return 0
-    else
-      return 0
-    fi
-  fi
+  local tmp
+  _cache_is_fresh "$REPO_SHA256SUMS_CACHE" 3600 && return 0
   tmp="${REPO_SHA256SUMS_CACHE}.tmp.$$"
   if download_file "$REPO_SHA256SUMS_URL" "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$REPO_SHA256SUMS_CACHE"; then
     return 0
@@ -2098,15 +2137,98 @@ fix_isp_interface() {
 }
 
 extract_blob_paths() {
-  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | tr ' \t' '\n' | \
-    sed -n -e 's/.*@\(\/[^[:space:]"]*\.bin\).*/\1/p' \
-           -e 's/.*=\(\/[^[:space:]"]*\.bin\).*/\1/p' | sort -u
+  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | tr ' \t' '\n' | tr -d '"'\''' | \
+    sed -n -e 's/.*@\(\/[^[:space:]]*\.bin\).*/\1/p' \
+           -e 's/.*[=:]\(\/[^[:space:]]*\.bin\).*/\1/p' | sort -u
 }
 
 extract_list_paths() {
-  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | tr ' \t' '\n' | \
-    sed -n -e 's/.*[=:]\(\/[^[:space:]"]*\.list\).*/\1/p' \
-           -e 's/^\(\/[^[:space:]"]*\.list\)$/\1/p' | sort -u
+  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | tr ' \t' '\n' | tr -d '"'\''' | \
+    sed -n -e 's/.*[=:]\(\/[^[:space:]]*\.list\).*/\1/p' \
+           -e 's/^\(\/[^[:space:]]*\.list\)$/\1/p' | sort -u
+}
+
+# Пути --lua-init=@/etc/nfqws2/lua/....lua из конфига
+extract_lua_paths() {
+  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | tr ' \t' '\n' | tr -d '"'\''' | \
+    sed -n -e 's/.*@\(\/[^[:space:]]*\.lua\(\.gz\)\?\).*/\1/p' \
+           -e 's/.*=\(\/[^[:space:]]*\.lua\(\.gz\)\?\).*/\1/p' | sort -u
+}
+
+# lua считается на месте, если есть .lua или .lua.gz (nfqws2 принимает оба)
+lua_file_present() {
+  local p="$1"
+  [ -f "$p" ] && return 0
+  case "$p" in
+    *.lua.gz)
+      [ -f "${p%.gz}" ] && return 0
+      ;;
+    *.lua)
+      [ -f "${p}.gz" ] && return 0
+      ;;
+  esac
+  return 1
+}
+
+# Проверка lua из --lua-init; отсутствующие качаем из strategies/lua/
+# $1=ver (совместимость) $2=conf  $3=auto (1 — без confirm)
+check_lua() {
+  local conf="$2" auto="${3:-0}"
+  local paths path name missing=0 missing_list="" dest
+
+  if [ ! -f "$conf" ]; then
+    warn "Конфиг $conf не найден — проверка lua пропущена."
+    return 1
+  fi
+
+  paths=$(extract_lua_paths "$conf")
+  if [ -z "$paths" ]; then
+    info "В конфиге нет --lua-init — проверка lua не требуется."
+    return 0
+  fi
+
+  info "lua, указанные в конфиге (.lua или .lua.gz):"
+  for path in $paths; do
+    if lua_file_present "$path"; then
+      if [ -f "$path" ]; then
+        info "  OK  $path"
+      elif [ -f "${path}.gz" ]; then
+        info "  OK  ${path}.gz"
+      else
+        info "  OK  ${path%.gz}"
+      fi
+    else
+      warn "  нет $path / ${path}.gz"
+      missing=1
+      missing_list="$missing_list $path"
+    fi
+  done
+
+  [ "$missing" -eq 0 ] && { info "Все используемые lua на месте."; return 0; }
+
+  warn "Часть lua отсутствует."
+  if [ "$auto" != "1" ]; then
+    confirm_yes "Скачать отсутствующие lua из strategies/lua/?" || return 0
+  else
+    info "Скачивание отсутствующих lua..."
+  fi
+
+  for path in $missing_list; do
+    name=$(basename "$path")
+    # качаем без .gz — в репозитории strategies/lua/*.lua
+    case "$name" in
+      *.lua.gz) name="${name%.gz}" ;;
+    esac
+    dest="$(dirname "$path")/$name"
+    mkdir -p "$(dirname "$dest")"
+    info "Скачивание $name → $dest"
+    if download_file "${RAW_BASE}/strategies/lua/${name}" "$dest"; then
+      info "  готово"
+    else
+      rm -f "$dest"
+      warn "  нет в репозитории / ошибка загрузки — $name"
+    fi
+  done
 }
 
 # Универсальная проверка отсутствующих файлов из конфига
@@ -2320,19 +2442,92 @@ check_blobs() {
 
 check_lists() { check_conf_files "lists" "$2" extract_list_paths "lists" "Скачать отсутствующие lists из strategies/lists/?"; }
 
-update_lists() {
-  local ver="$1" dest_dir name
-  dest_dir=$(nfqws_lists_dir "$ver")
-  mkdir -p "$dest_dir"
-  for name in user.list exclude.list ipset.list ipset_exclude.list; do
-    info "Обновление $name ..."
-    if download_file "${RAW_BASE}/strategies/lists/${name}" "${dest_dir}/${name}"; then
-      info "  → ${dest_dir}/${name}"
-    else
-      warn "  не удалось скачать $name (пропуск)"
+# Создать отсутствующие list-файлы из conf (пустые), чтобы демон не падал на hostlist/ipset.
+ensure_conf_list_files() {
+  local conf="$1" paths path dir_p base_p alt_p
+  [ -n "$conf" ] && [ -f "$conf" ] || return 0
+  paths=$(extract_list_paths "$conf")
+  [ -n "$paths" ] || return 0
+  for path in $paths; do
+    [ -f "$path" ] && continue
+    dir_p=$(dirname "$path")
+    base_p=$(basename "$path")
+    mkdir -p "$dir_p"
+    alt_p=""
+    case "$base_p" in
+      user-extra.list) alt_p="$dir_p/user_extra.list" ;;
+      user_extra.list) alt_p="$dir_p/user-extra.list" ;;
+    esac
+    if [ -n "$alt_p" ] && [ -f "$alt_p" ]; then
+      ln -sf "$alt_p" "$path" 2>/dev/null || cp -f "$alt_p" "$path" 2>/dev/null || true
+    fi
+    if [ ! -f "$path" ]; then
+      touch "$path"
+      warn "Создан пустой list (отсутствовал): $path"
     fi
   done
-  info "Списки обновлены (auto.list не изменялся)."
+}
+
+# Обновить .list, на которые ссылается конфиг (или базовый набор OpenWrt).
+# auto.list (демон) и пользовательский rkn.list (п. 4) не перезаписываются.
+update_lists() {
+  local ver="$1" conf="${2:-}" dest_dir paths path name alt_name tmp_dl count=0
+  [ -n "$conf" ] || conf=$(nfqws_conf_path "$ver")
+  dest_dir=$(nfqws_lists_dir "$ver")
+  paths=""
+  [ -f "$conf" ] && paths=$(extract_list_paths "$conf" 2>/dev/null || true)
+  if [ -z "$paths" ]; then
+    for name in user.list exclude.list ipset.list ipset_exclude.list; do
+      paths="${paths}${paths:+ }${dest_dir}/${name}"
+    done
+  fi
+  for path in $paths; do
+    name=$(basename "$path")
+    mkdir -p "$(dirname "$path")"
+    case "$name" in
+      auto.list|exclude-extra.list|ipset_exclude-extra.list)
+        if [ ! -f "$path" ]; then
+          touch "$path"
+          info "  создан пустой $path ($name)"
+        else
+          info "  $name уже есть (не перезаписываем)"
+        fi
+        continue
+        ;;
+      rkn.list)
+        if [ -s "$path" ]; then
+          info "  $name уже есть (обновляется через п. 4 меню)"
+          continue
+        fi
+        ;;
+    esac
+    info "Обновление $name ..."
+    tmp_dl="/tmp/nfqws-list-$$-${name}"
+    if download_file "${RAW_BASE}/strategies/lists/${name}" "$tmp_dl"; then
+      mv -f "$tmp_dl" "$path"
+      info "  → $path"
+      count=$((count + 1))
+    else
+      alt_name=""
+      case "$name" in
+        user-extra.list) alt_name="user_extra.list" ;;
+        user_extra.list) alt_name="user-extra.list" ;;
+      esac
+      if [ -n "$alt_name" ] && download_file "${RAW_BASE}/strategies/lists/${alt_name}" "$tmp_dl"; then
+        mv -f "$tmp_dl" "$path"
+        info "  → $path (fallback $alt_name)"
+        count=$((count + 1))
+      else
+        rm -f "$tmp_dl"
+        warn "  не удалось скачать $name"
+        if [ ! -f "$path" ]; then
+          touch "$path"
+          warn "  создан пустой $path (иначе демон не стартует)"
+        fi
+      fi
+    fi
+  done
+  info "Списки обновлены ($count, auto.list не изменялся)."
 }
 
 apply_strategy() {
@@ -2398,7 +2593,9 @@ apply_strategy() {
       cp "$cache_file" "$tmp"
     else
       error "Не удалось скачать $conf_path (и нет кэша offline)"
-      [ "$stopped_svc" -eq 1 ] && service_restart "$init_script"
+      if [ "$stopped_svc" -eq 1 ]; then
+        service_restart "$init_script" || warn "Не удалось запустить $init_script."
+      fi
       rm -f "$tmp"
       return 1
     fi
@@ -2425,7 +2622,9 @@ apply_strategy() {
     warn "Файл стратегии не выглядит как полный конфиг — попробуйте вручную."
     cat "$tmp"
     rm -f "$tmp"
-    [ "$stopped_svc" -eq 1 ] && service_restart "$init_script"
+    if [ "$stopped_svc" -eq 1 ]; then
+      service_restart "$init_script" || warn "Не удалось запустить $init_script."
+    fi
     return 1
   fi
   rm -f "$tmp"
@@ -2440,20 +2639,25 @@ apply_strategy() {
   check_blobs "$ver" "$conf_dest"
 
   echo
+  info "=== Проверка lua ==="
+  check_lua "$ver" "$conf_dest"
+
+  echo
   info "=== Проверка lists ==="
   check_lists "$ver" "$conf_dest"
 
   echo
   if confirm_no "Принудительно обновить все lists (user/exclude/ipset) из репозитория?"; then
-    update_lists "$ver"
+    update_lists "$ver" "$conf_dest"
   else
     info "Принудительное обновление lists пропущено."
   fi
+  ensure_conf_list_files "$conf_dest"
 
   # Восстановить привязку rkn.list в MODE_LIST, если она была до смены стратегии
   if [ "$had_rkn" -eq 1 ]; then
     echo
-    info "=== Восстановление rkn.list в MODE_LIST ==="
+    info "=== Восстановление rkn.list (MODE_LIST + CUSTOM exclude) ==="
     # skip_backup=1 — бэкап уже сделан перед заменой конфига стратегией
     if inject_rkn_into_mode_list "$ver" "$conf_dest" 1; then
       rkn_path=$(rkn_list_path "$ver" 2>/dev/null || true)
@@ -2467,8 +2671,11 @@ apply_strategy() {
   warn_ts_fooling "$conf_dest"
 
   echo
-  service_restart "$(nfqws_init_path "$ver")"
-  info "Сервис перезапущен."
+  if service_restart "$(nfqws_init_path "$ver")"; then
+    info "Сервис перезапущен."
+  else
+    warn "Не удалось перезапустить сервис ($(nfqws_init_path "$ver"))."
+  fi
 }
 
 # Предупреждение, если в конфиге --dpi-desync-fooling=ts или tcp_ts
@@ -2579,8 +2786,11 @@ restore_conf_from_backup() {
   fix_isp_interface "$conf_dest"
 
   echo
-  service_restart "$(nfqws_init_path "$ver")"
-  info "Сервис перезапущен."
+  if service_restart "$(nfqws_init_path "$ver")"; then
+    info "Сервис перезапущен."
+  else
+    warn "Не удалось перезапустить сервис ($(nfqws_init_path "$ver"))."
+  fi
 }
 
 menu_strategy() {
@@ -2717,20 +2927,28 @@ _ipset_apply_and_restart() {
   case "$NFQWS_VER" in
     1)
       _ipset_write_file "$src" "$(nfqws_lists_dir 1)/ipset.list" "$cnt"
-      service_restart "$(nfqws_init_path 1)"
-      info "Сервис nfqws перезапущен."
+      if service_restart "$(nfqws_init_path 1)"; then
+        info "Сервис nfqws перезапущен."
+      else
+        warn "Не удалось перезапустить сервис nfqws."
+      fi
       ;;
     2)
       _ipset_write_file "$src" "$(nfqws_lists_dir 2)/ipset.list" "$cnt"
-      service_restart "$(nfqws_init_path 2)"
-      info "Сервис nfqws2 перезапущен."
+      if service_restart "$(nfqws_init_path 2)"; then
+        info "Сервис nfqws2 перезапущен."
+      else
+        warn "Не удалось перезапустить сервис nfqws2."
+      fi
       ;;
     both)
       _ipset_write_file "$src" "$(nfqws_lists_dir 1)/ipset.list" "$cnt"
       _ipset_write_file "$src" "$(nfqws_lists_dir 2)/ipset.list" "$cnt"
-      service_restart "$(nfqws_init_path 1)"
-      service_restart "$(nfqws_init_path 2)"
-      info "Сервисы перезапущены."
+      if service_restart "$(nfqws_init_path 1)" && service_restart "$(nfqws_init_path 2)"; then
+        info "Сервисы перезапущены."
+      else
+        warn "Не все сервисы удалось перезапустить."
+      fi
       ;;
   esac
 }
@@ -2811,6 +3029,13 @@ rkn_hostlist_arg() {
   printf '%s\n' "--hostlist=$p"
 }
 
+# Аргумент --hostlist-exclude=.../rkn.list для IP-профилей в CUSTOM
+rkn_hostlist_exclude_arg() {
+  local p
+  p=$(rkn_list_path "$1") || return 1
+  printf '%s\n' "--hostlist-exclude=$p"
+}
+
 # Путь к rkn.list для версии
 rkn_list_path() {
   case "$1" in
@@ -2828,29 +3053,32 @@ conf_has_rkn_hostlist() {
   grep -qF -- "$arg" "$conf" 2>/dev/null
 }
 
-# Вставить --hostlist=.../rkn.list в MODE_LIST конфига (идемпотентно).
-# Возвращает 0 если уже было / успешно добавлено, 1 при ошибке.
+# Вставить --hostlist=.../rkn.list в MODE_LIST конфига и
+# --hostlist-exclude=.../rkn.list в IP-профили NFQWS_ARGS_CUSTOM (идемпотентно).
+# Возвращает 0 если успешно / уже есть, 1 при ошибке.
 # $1=ver  $2=conf (опционально; по умолчанию nfqws_conf_path)
 # $3=1 — не делать backup (уже сделан, напр. в apply_strategy)
 inject_rkn_into_mode_list() {
-  local ver="$1" conf="${2:-}" skip_backup="${3:-0}" hostlist_arg user_list tmp_conf
+  local ver="$1" conf="${2:-}" skip_backup="${3:-0}"
+  local hostlist_arg exclude_arg user_list tmp_conf mode_ok=0
+
   hostlist_arg=$(rkn_hostlist_arg "$ver") || return 1
+  exclude_arg=$(rkn_hostlist_exclude_arg "$ver") || return 1
   [ -z "$conf" ] && conf=$(nfqws_conf_path "$ver")
-  [ -f "$conf" ] || { warn "Конфиг не найден: $conf — MODE_LIST не обновлён."; return 1; }
+  [ -f "$conf" ] || { warn "Конфиг не найден: $conf — rkn не привязан."; return 1; }
 
   case "$ver" in
     1) user_list="$(nfqws_lists_dir 1)/user.list" ;;
     2) user_list="$(nfqws_lists_dir 2)/user.list" ;;
+    *) return 1 ;;
   esac
 
-  # уже есть
+  # --- 1) MODE_LIST: --hostlist=.../rkn.list ---
   if grep -qF -- "$hostlist_arg" "$conf" 2>/dev/null; then
     info "MODE_LIST уже содержит $hostlist_arg"
-    return 0
-  fi
-
-  if grep -qE '^[[:space:]]*MODE_LIST=' "$conf" 2>/dev/null; then
-    [ "$skip_backup" = "1" ] || backup_file "$conf"
+    mode_ok=1
+  elif grep -qE '^[[:space:]]*MODE_LIST=' "$conf" 2>/dev/null; then
+    [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
     # Вставляем --hostlist=...rkn.list перед закрывающей кавычкой.
     # awk надёжнее busybox sed (пробелы, пустые кавычки, CRLF, single quotes).
     tmp_conf="/tmp/nfqws-mode-$$.conf"
@@ -2883,25 +3111,111 @@ inject_rkn_into_mode_list() {
     ' "$conf" > "$tmp_conf" && mv "$tmp_conf" "$conf"
     if grep -qF -- "$hostlist_arg" "$conf" 2>/dev/null; then
       info "В MODE_LIST добавлено: $hostlist_arg"
-      return 0
+      mode_ok=1
+    else
+      warn "Не удалось изменить MODE_LIST автоматически — добавьте вручную:"
+      warn "  MODE_LIST=\"... $hostlist_arg\""
+      rm -f "$tmp_conf"
     fi
-    warn "Не удалось изменить MODE_LIST автоматически — добавьте вручную:"
-    warn "  MODE_LIST=\"... $hostlist_arg\""
-    rm -f "$tmp_conf"
-    return 1
+  else
+    # MODE_LIST отсутствует — создаём с user.list + rkn
+    [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
+    printf '\nMODE_LIST="--hostlist=%s %s"\n' "$user_list" "$hostlist_arg" >> "$conf"
+    info "MODE_LIST создан с user.list и rkn.list"
+    mode_ok=1
   fi
 
-  # MODE_LIST отсутствует — создаём с user.list + rkn
-  [ "$skip_backup" = "1" ] || backup_file "$conf"
-  printf '\nMODE_LIST="--hostlist=%s %s"\n' "$user_list" "$hostlist_arg" >> "$conf"
-  info "MODE_LIST создан с user.list и rkn.list"
+  # --- 2) CUSTOM: --hostlist-exclude=.../rkn.list перед --ipset=.../ipset.list или $FLOWSEAL_IPSET_ARGS ---
+  # Работаем строго внутри NFQWS_ARGS_CUSTOM="...", по 1 exclude на профиль (--new). Идемпотентно.
+  tmp_conf="/tmp/nfqws-rkn-ex-$$.conf"
+  if awk -v rkn_ex="$exclude_arg" '
+    function add_ex(s) {
+      if (index(s, rkn_ex) > 0) { profile_has_rkn=1; return s }
+      if (profile_has_rkn || s ~ /ipset-exclude/ || s ~ /ipset_exclude/) return s
+      if (match(s, /--ipset=\/[^[:space:]"]*\/ipset\.list/)) {
+        profile_has_rkn=1
+        return substr(s, 1, RSTART-1) rkn_ex " " substr(s, RSTART)
+      }
+      if (match(s, /\$FLOWSEAL_IPSET_ARGS/)) {
+        profile_has_rkn=1
+        return substr(s, 1, RSTART-1) rkn_ex " " substr(s, RSTART)
+      }
+      return s
+    }
+    function proc_inline(body,   out, seg, delim) {
+      out=""
+      while (match(body, /(^|[[:space:]])--new([[:space:]]|$)/)) {
+        seg = substr(body, 1, RSTART-1)
+        delim = substr(body, RSTART, RLENGTH)
+        body = substr(body, RSTART+RLENGTH)
+        out = out add_ex(seg) delim
+        profile_has_rkn=0
+      }
+      return out add_ex(body)
+    }
+    BEGIN { in_custom=0; profile_has_rkn=0 }
+    {
+      line=$0
+      sub(/\r$/, "", line)
+
+      if (match(line, /^[[:space:]]*NFQWS_ARGS_CUSTOM="/)) {
+        in_custom=1
+        profile_has_rkn=0
+        pfx = substr(line, 1, RLENGTH)
+        rest = substr(line, RLENGTH+1)
+        print pfx proc_inline(rest)
+        if (rest ~ /"[[:space:]]*$/) in_custom=0
+        next
+      }
+
+      if (in_custom) {
+        if (line ~ /^[[:space:]]*--new([[:space:]]|$)/) {
+          print proc_inline(line)
+        } else if (line ~ /(^|[[:space:]])--new([[:space:]]|$)/) {
+          print proc_inline(line)
+        } else {
+          if (index(line, rkn_ex) > 0) profile_has_rkn=1
+          if (!profile_has_rkn && line !~ /ipset-exclude/ && line !~ /ipset_exclude/ &&
+              (line ~ /--ipset=\/[^[:space:]"]*\/ipset\.list/ || line ~ /\$FLOWSEAL_IPSET_ARGS/)) {
+            indent=line
+            sub(/[^ \t].*/, "", indent)
+            print indent rkn_ex
+            profile_has_rkn=1
+          }
+          print line
+        }
+        if (line ~ /"[[:space:]]*$/) in_custom=0
+        next
+      }
+
+      print line
+    }
+  ' "$conf" > "$tmp_conf" && [ -s "$tmp_conf" ]; then
+    if cmp -s "$conf" "$tmp_conf" 2>/dev/null; then
+      if grep -qF -- "$exclude_arg" "$conf" 2>/dev/null; then
+        info "CUSTOM уже содержит $exclude_arg"
+      else
+        info "CUSTOM: нет IP-профилей (--ipset=.../ipset.list) для exclude (пропуск)"
+      fi
+      rm -f "$tmp_conf"
+    else
+      [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
+      mv "$tmp_conf" "$conf"
+      info "В CUSTOM добавлен $exclude_arg (IP-профили)"
+    fi
+  else
+    rm -f "$tmp_conf"
+    warn "Не удалось обработать NFQWS_ARGS_CUSTOM для exclude rkn.list"
+  fi
+
+  [ "$mode_ok" -eq 1 ] || return 1
   return 0
 }
 
 # Применить rkn.list к выбранной версии: $1=ver $2=src_tmp $3=count $4=skip_download
 _rkn_apply_for_ver() {
   local ver="$1" src_tmp="$2" cnt="$3" skip_dl="$4"
-  local dest init_script conf need_restart=0 had_rkn=0
+  local dest init_script conf need_restart=0 had_rkn=0 sum_before sum_after
 
   dest=$(rkn_list_path "$ver") || return 1
   init_script=$(nfqws_init_path "$ver")
@@ -2916,19 +3230,23 @@ _rkn_apply_for_ver() {
 
   # Была ли привязка до inject (чтобы не перезапускать зря)
   conf_has_rkn_hostlist "$conf" "$ver" && had_rkn=1
+  sum_before=$(file_sha256 "$conf" 2>/dev/null || cksum "$conf" 2>/dev/null || true)
 
   inject_rkn_into_mode_list "$ver" "$conf" || true
 
-  # Перезапуск: обновили файл списка ИЛИ только что добавили в MODE_LIST
-  if [ "$need_restart" -eq 1 ] || [ "$had_rkn" -eq 0 ]; then
-    if [ "$had_rkn" -eq 0 ] && conf_has_rkn_hostlist "$conf" "$ver"; then
-      need_restart=1
-    fi
+  sum_after=$(file_sha256 "$conf" 2>/dev/null || cksum "$conf" 2>/dev/null || true)
+  if [ "$need_restart" -eq 1 ] || [ "$sum_before" != "$sum_after" ]; then
+    need_restart=1
+  elif [ "$had_rkn" -eq 0 ] && conf_has_rkn_hostlist "$conf" "$ver"; then
+    need_restart=1
   fi
 
   if [ "$need_restart" -eq 1 ]; then
-    service_restart "$init_script"
-    info "Сервис перезапущен ($init_script)."
+    if service_restart "$init_script"; then
+      info "Сервис перезапущен ($init_script)."
+    else
+      warn "Не удалось перезапустить сервис ($init_script)."
+    fi
   else
     info "Изменений нет — перезапуск сервиса не требуется (v$ver)."
   fi
@@ -3129,72 +3447,84 @@ load_dot_doh_strategy() {
   return 0
 }
 
+# Проверить, является ли строка закрытием блока NFQWS_ARGS_CUSTOM с кавычкой q
+_ics_is_closing_line() {
+  local ln="$1" qc="$2" stripped qcnt
+  stripped=$(printf '%s' "$ln" | sed 's/[[:space:]]*$//')
+  case "$stripped" in
+    *"$qc") ;;
+    *) return 1 ;;
+  esac
+  qcnt=$(printf '%s' "$stripped" | tr -cd "$qc" | wc -c)
+  [ $((qcnt % 2)) -eq 1 ]
+}
+
 # Вставить содержимое strat_tmp в NFQWS_ARGS_CUSTOM конфига conf
 inject_custom_strategy() {
   local conf="$1" strat_tmp="$2"
   local tmp="/tmp/nfqws-conf-dot-$$.tmp"
-  local found=0 in_block=0 has_content=0 line body
+  local found=0 in_block=0 has_content=0 qchar='"' line tline body trimmed
 
   : > "$tmp"
   while IFS= read -r line || [ -n "$line" ]; do
+    tline=$(printf '%s' "$line" | tr -d '\r' | sed 's/[[:space:]]*$//')
     if [ "$in_block" -eq 0 ]; then
-      case "$line" in
-        NFQWS_ARGS_CUSTOM=\"\")
+      case "$tline" in
+        NFQWS_ARGS_CUSTOM=\"\"|NFQWS_ARGS_CUSTOM=\'\')
           found=1
-          printf 'NFQWS_ARGS_CUSTOM="\n' >> "$tmp"
+          qchar=${tline#NFQWS_ARGS_CUSTOM=}
+          qchar=${qchar%?}
+          printf 'NFQWS_ARGS_CUSTOM=%s\n' "$qchar" >> "$tmp"
           cat "$strat_tmp" >> "$tmp"
-          printf '"\n' >> "$tmp"
+          printf '%s\n' "$qchar" >> "$tmp"
           ;;
-        NFQWS_ARGS_CUSTOM=\")
+        NFQWS_ARGS_CUSTOM=\"|NFQWS_ARGS_CUSTOM=\')
           found=1; in_block=1
-          printf '%s\n' "$line" >> "$tmp"
+          qchar=${tline#NFQWS_ARGS_CUSTOM=}
+          printf '%s\n' "$tline" >> "$tmp"
           ;;
-        NFQWS_ARGS_CUSTOM=\"*\")
+        NFQWS_ARGS_CUSTOM=\"*\"|NFQWS_ARGS_CUSTOM=\'*\')
           found=1
-          body=${line#NFQWS_ARGS_CUSTOM=\"}
-          body=${body%\"}
-          printf 'NFQWS_ARGS_CUSTOM="\n' >> "$tmp"
+          qchar=${tline#NFQWS_ARGS_CUSTOM=}
+          qchar=$(printf '%s' "$qchar" | cut -c1)
+          body=${tline#NFQWS_ARGS_CUSTOM=${qchar}}
+          body=${body%${qchar}}
+          printf 'NFQWS_ARGS_CUSTOM=%s\n' "$qchar" >> "$tmp"
           if [ -n "$(echo "$body" | tr -d '[:space:]')" ]; then
             printf '%s\n' "$body" >> "$tmp"
             printf -- '--new\n' >> "$tmp"
           fi
           cat "$strat_tmp" >> "$tmp"
-          printf '"\n' >> "$tmp"
+          printf '%s\n' "$qchar" >> "$tmp"
           ;;
-        NFQWS_ARGS_CUSTOM=\"*)
+        NFQWS_ARGS_CUSTOM=\"*|NFQWS_ARGS_CUSTOM=\'*)
           found=1; in_block=1; has_content=1
-          printf '%s\n' "$line" >> "$tmp"
+          qchar=${tline#NFQWS_ARGS_CUSTOM=}
+          qchar=$(printf '%s' "$qchar" | cut -c1)
+          printf '%s\n' "$tline" >> "$tmp"
           ;;
         *)
           printf '%s\n' "$line" >> "$tmp"
           ;;
       esac
     else
-      case "$line" in
-        \"|[[:space:]]*\")
-          [ "$has_content" -eq 1 ] && printf -- '--new\n' >> "$tmp"
-          cat "$strat_tmp" >> "$tmp"
-          printf '%s\n' "$line" >> "$tmp"
-          in_block=0
-          ;;
-        *\")
-          body=${line%\"}
-          if [ -n "$(echo "$body" | tr -d '[:space:]\\')" ]; then
-            printf '%s\n' "$body" >> "$tmp"
-            has_content=1
-          fi
-          [ "$has_content" -eq 1 ] && printf -- '--new\n' >> "$tmp"
-          cat "$strat_tmp" >> "$tmp"
-          printf '"\n' >> "$tmp"
-          in_block=0
-          ;;
-        *)
-          if [ -n "$(echo "$line" | tr -d '[:space:]\\')" ]; then
-            has_content=1
-          fi
-          printf '%s\n' "$line" >> "$tmp"
-          ;;
-      esac
+      if _ics_is_closing_line "$tline" "$qchar"; then
+        trimmed=$tline
+        body=${trimmed%${qchar}}
+        if [ -n "$(echo "$body" | tr -d '[:space:]\\')" ]; then
+          printf '%s\n' "$body" >> "$tmp"
+          has_content=1
+        fi
+        [ "$has_content" -eq 1 ] && printf -- '--new\n' >> "$tmp"
+        cat "$strat_tmp" >> "$tmp"
+        printf '%s\n' "$qchar" >> "$tmp"
+        in_block=0
+      else
+        if [ -n "$(echo "$tline" | tr -d '[:space:]\\')" ]; then
+          has_content=1
+        fi
+        printf '%s\n' "$tline" >> "$tmp"
+      fi
     fi
   done < "$conf"
 
@@ -3270,8 +3600,11 @@ apply_dot_doh_for_ver() {
   info "=== Проверка портов 853 (DoT) [nfqws${ver}] ==="
   ensure_port_in_var "$conf" "TCP_PORTS" "853"
   ensure_port_in_var "$conf" "UDP_PORTS" "853"
-  service_restart "$init_script"
-  info "Сервис $svc_name перезапущен."
+  if service_restart "$init_script"; then
+    info "Сервис $svc_name перезапущен."
+  else
+    warn "Не удалось перезапустить сервис $svc_name."
+  fi
   return 0
 }
 
@@ -3368,7 +3701,9 @@ hdp_installed() {
 
 hdp_ensure() {
   command -v uci >/dev/null 2>&1 || { error "uci не найден."; return 1; }
-  if ! hdp_installed; then
+  local was_installed=0 cur srv_list r doh_cleaned=0
+  hdp_installed && was_installed=1
+  if [ "$was_installed" -eq 0 ]; then
     info "Установка https-dns-proxy (DoH-прокси для dnsmasq)..."
     pkg_update >/dev/null 2>&1 || true
     pkg_install https-dns-proxy || { error "Не удалось установить https-dns-proxy."; return 1; }
@@ -3379,7 +3714,6 @@ hdp_ensure() {
   fi
   # режим выборочных доменов: прокси не должен забирать весь DNS dnsmasq.
   # Имя опции в разных версиях пакета: dnsmasq_config_update / update_dnsmasq_config.
-  local cur
   cur=$(uci -q get https-dns-proxy.config.dnsmasq_config_update 2>/dev/null)
   [ -z "$cur" ] && cur=$(uci -q get https-dns-proxy.config.update_dnsmasq_config 2>/dev/null)
   if [ "$cur" = "*" ]; then
@@ -3389,6 +3723,23 @@ hdp_ensure() {
       uci set https-dns-proxy.config.update_dnsmasq_config=''
     fi
     uci commit https-dns-proxy
+    # Снять глобальный перехват 127.0.0.1#PORT, который postinst успел прописать в dnsmasq
+    if [ "$was_installed" -eq 0 ]; then
+      srv_list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+      for r in $srv_list; do
+        case "$r" in
+          /*) ;; # выборочная привязка /domain/... остаётся
+          127.0.0.1\#*)
+            uci -q del_list "dhcp.@dnsmasq[0].server=$r" && doh_cleaned=1
+            ;;
+        esac
+      done
+      if [ "$doh_cleaned" -eq 1 ]; then
+        uci commit dhcp
+      fi
+      /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || true
+      reload_dns_service
+    fi
     info "https-dns-proxy переведён в режим выборочных доменов (только привязанные домены пойдут через DoH)."
   fi
   return 0
@@ -3516,10 +3867,22 @@ owrt_doh_add() {
   host=${uri#https://}
   host=${host%%/*}
   host=${host%%:*}
-  # bootstrap — только точный IPv4: цифры/точки и ровно 3 точки,
-  # иначе хост вида 1.2.3.4.example.com попал бы в bootstrap целиком
+  # bootstrap — IPv4-адрес или резолв домена DoH для предотвращения DNS deadlock
   case "$host" in
-    *[!0-9.]*) ;;
+    *[!0-9.]*)
+      case "$host" in
+        dns.google) bootstrap="8.8.8.8,8.8.4.4" ;;
+        cloudflare-dns.com|one.one.one.one|mozilla.cloudflare-dns.com) bootstrap="1.1.1.1,1.0.0.1" ;;
+        dns.quad9.net|dns9.quad9.net|dns10.quad9.net|dns11.quad9.net) bootstrap="9.9.9.9,149.112.112.112" ;;
+        dns.adguard-dns.com|unfiltered.adguard-dns.com) bootstrap="94.140.14.14,94.140.15.15" ;;
+        common.dot.dns.yandex.net|dns.yandex.net) bootstrap="77.88.8.8,77.88.8.1" ;;
+        *)
+          if command -v resolveip >/dev/null 2>&1; then
+            bootstrap=$(resolveip -4 -t 3 "$host" 2>/dev/null | head -n 2 | tr '\n' ',' | sed 's/,$//')
+          fi
+          ;;
+      esac
+      ;;
     *)
       if [ "$(printf '%s' "$host" | tr -cd '.' | wc -c)" = "3" ]; then
         bootstrap="$host"
@@ -3585,7 +3948,7 @@ EOF
 }
 
 _fetch_geohide_domains() {
-  local cache_dir="$CACHE_DIR"
+  local cache_dir="$RUNTIME_CACHE_DIR"
   if [ -f "./domains_geohide" ]; then
     awk '!/^[[:space:]]*(#|$)/ { print $1 }' "./domains_geohide"
     return 0
@@ -3594,7 +3957,7 @@ _fetch_geohide_domains() {
     awk '!/^[[:space:]]*(#|$)/ { print $1 }' "${cache_dir}/domains_geohide"
     return 0
   fi
-  local tmp="/tmp/domains_geohide-$$.txt"
+  local tmp="/tmp/nfqws-domains-geohide-$$.txt"
   if download_file "${RAW_BASE}/domains_geohide" "$tmp"; then
     mkdir -p "$cache_dir" 2>/dev/null || true
     cp -f "$tmp" "${cache_dir}/domains_geohide" 2>/dev/null || true
@@ -3607,7 +3970,7 @@ _fetch_geohide_domains() {
 }
 
 owrt_bind_domains_to_port() {
-  local doms="$1" port="$2" d count=0 cur_routes NL='
+  local doms="$1" port="$2" d oldp count=0 cur_routes NL='
 '
   [ -n "$doms" ] && [ -n "$port" ] || return 1
   if ! uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
@@ -3621,9 +3984,13 @@ owrt_bind_domains_to_port() {
     case "${NL}${cur_routes}${NL}" in
       *"${NL}${d}|${port}${NL}"*) continue ;;
     esac
-    # Если был привязан к другому порту — удаляем старую привязку без reload
+    # Если был привязан к другому порту — удаляем без повторного uci get (используем cur_routes)
     case "${NL}${cur_routes}${NL}" in
-      *"${NL}${d}|"*) owrt_route_del "$d" 1 >/dev/null 2>&1 || true ;;
+      *"${NL}${d}|"*)
+        for oldp in $(printf '%s\n' "$cur_routes" | awk -F'|' -v t="$d" '$1 == t { print $2 }'); do
+          uci -q del_list "dhcp.@dnsmasq[0].server=/$d/127.0.0.1#$oldp" || true
+        done
+        ;;
     esac
     if uci -q add_list "dhcp.@dnsmasq[0].server=/$d/127.0.0.1#$port"; then
       count=$((count + 1))
@@ -3772,10 +4139,22 @@ EOF
       gdoms=$(_fetch_geohide_domains)
       if [ -n "$gdoms" ]; then
         info "Удаление записей GeoHide из dnsmasq..."
-        local count=0
-        for d in $gdoms; do
-          owrt_route_del "$d" 1 >/dev/null 2>&1 && count=$((count + 1)) || true
-        done
+        local count=0 srv_list r d gtmp="/tmp/nfqws-geohide-del-$$.txt"
+        srv_list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+        if [ -n "$srv_list" ]; then
+          printf '%s\n' "$gdoms" | awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print $0 }' > "$gtmp"
+          for r in $(printf '%s\n' "$srv_list" | tr ' ' '\n' | awk '
+            NR == FNR { g[$0] = 1; next }
+            /^\// && index($0, "127.0.0.1#") > 0 {
+              d = substr($0, 2)
+              sub(/\/.*/, "", d)
+              if (d in g) print $0
+            }
+          ' "$gtmp" -); do
+            uci -q del_list "dhcp.@dnsmasq[0].server=$r" && count=$((count + 1)) || true
+          done
+          rm -f "$gtmp"
+        fi
         if [ "$count" -gt 0 ]; then
           uci commit dhcp
           reload_dns_service
@@ -4299,7 +4678,7 @@ update_self() {
     return 1
   fi
   rm -f "$tmp"
-  rm -f "${CACHE_DIR}/updates.cache" 2>/dev/null || true
+  rm -f "${UPD_CACHE}" "${CACHE_DIR}/updates.cache" 2>/dev/null || true
   SCRIPT_PATH="$dest"
   export SCRIPT_PATH
   ensure_menu_symlink
@@ -4346,11 +4725,20 @@ cleanup_dpi_detector_dupes() {
   done
 }
 
+# Перенести dpi-detector в /usr/bin, если установщик положил бинарник в /usr/local/bin или /tmp
+_dpi_detector_promote() {
+  local src
+  [ -x /usr/bin/dpi-detector ] && return 0
+  for src in /usr/local/bin/dpi-detector /tmp/dpi-detector; do
+    if [ -x "$src" ]; then
+      cp -f "$src" /usr/bin/dpi-detector 2>/dev/null && chmod +x /usr/bin/dpi-detector && return 0
+    fi
+  done
+  return 1
+}
+
 menu_dpi_detector() {
-  # Если бинарник был сохранён в /tmp, но отсутствует в /usr/bin — переносим в /usr/bin
-  if [ ! -x /usr/bin/dpi-detector ] && [ -x /tmp/dpi-detector ]; then
-    cp -f /tmp/dpi-detector /usr/bin/dpi-detector 2>/dev/null && chmod +x /usr/bin/dpi-detector
-  fi
+  _dpi_detector_promote || true
 
   if [ -x "$(dpi_detector_bin)" ]; then
     echo
@@ -4358,7 +4746,7 @@ menu_dpi_detector() {
     info "Локально: $(dpi_detector_bin)"
     printf '%s\n' "================================================"
     cleanup_dpi_detector_dupes
-    if [ -c /dev/tty ]; then
+    if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
       "$(dpi_detector_bin)" </dev/tty
     else
       "$(dpi_detector_bin)"
@@ -4369,21 +4757,14 @@ menu_dpi_detector() {
   export DPI_INSTALL_DIR="/usr/bin"
   run_menu_remote_sh "10" "dpi-detector" "$DPI_DETECTOR_INSTALL_URL" || return 1
 
-  # Если установщик сохранил бинарник в /tmp или /usr/local/bin — переносим в /usr/bin
-  if [ ! -x /usr/bin/dpi-detector ]; then
-    if [ -x /usr/local/bin/dpi-detector ]; then
-      cp -f /usr/local/bin/dpi-detector /usr/bin/dpi-detector 2>/dev/null && chmod +x /usr/bin/dpi-detector
-    elif [ -x /tmp/dpi-detector ]; then
-      cp -f /tmp/dpi-detector /usr/bin/dpi-detector 2>/dev/null && chmod +x /usr/bin/dpi-detector
-    fi
-  fi
+  _dpi_detector_promote || true
 
   echo
   info "Очистка дубликатов dpi-detector (/tmp)..."
   cleanup_dpi_detector_dupes
   if [ -x "$(dpi_detector_bin)" ]; then
     info "Запуск $(dpi_detector_bin) ..."
-    if [ -c /dev/tty ]; then
+    if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
       "$(dpi_detector_bin)" </dev/tty
     else
       "$(dpi_detector_bin)"
@@ -4550,19 +4931,29 @@ tg_ws_proxy_rs_conf_set() {
   mv "$tmp" "$TG_WS_PROXY_RS_CONF"
 }
 
-# Бэкапы конфига копятся с каждым подбором (по одному на прогон), поэтому
-# держим последний — для экономии flash-памяти роутера.
+# Бэкапы отключены для экономии flash: удаляем config.conf.bak.* и install-*
 tg_ws_proxy_rs_prune_backups() {
-  local dir="$TG_WS_PROXY_RS_CONF_DIR" keep=1 old f
-  [ -d "$dir" ] || return 0
-  # shellcheck disable=SC2012 # имена однотипные: config.conf.bak.<дата>
-  for old in $(ls -1 "$dir"/config.conf.bak.* 2>/dev/null | sort -r | tail -n +$((keep + 1))); do
-    rm -f "$old"
-  done
-  for f in /tmp/tg-ws-proxy-backups/install-* /var/backups/tg-ws-proxy/install-* "$dir"/install-*; do
+  local dir="$TG_WS_PROXY_RS_CONF_DIR" f
+  [ -d "$dir" ] && rm -f "$dir"/config.conf.bak.* 2>/dev/null || true
+  for f in /tmp/tg-ws-proxy-backups /var/backups/tg-ws-proxy "$dir"/install-*; do
     [ -e "$f" ] && rm -rf "$f"
   done
   return 0
+}
+
+# Портативный запуск команды с таймаутом (POSIX timeout N CMD или старый BusyBox -t N).
+_tgws_exec_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout 1 true 2>/dev/null; then
+      timeout "$secs" "$@"
+    else
+      timeout -t "$secs" "$@"
+    fi
+  else
+    "$@"
+  fi
 }
 
 # Проба своего слушателя появилась в 2.4.5 — у более старого бинаря её нет.
@@ -4581,6 +4972,65 @@ tg_ws_proxy_rs_free_port() {
     port=$((port + 1))
   done
   return 1
+}
+
+# Предпочтительные порты слушателя (клиенты → прокси): 1443 → 5443 → 8443,
+# иначе по порядку после 1443 (1444…1600). Если текущий PORT свободен или
+# на нём уже запущен наш tg-ws-proxy-rs — оставляем.
+tg_ws_proxy_rs_pick_listen_port() {
+  local cur p
+  cur=$(tg_ws_proxy_rs_conf_get PORT 2>/dev/null) || cur=''
+  [ -n "$cur" ] || cur=1443
+
+  refresh_proc_cache
+  if proc_running tg-ws-proxy-rs && port_is_open "$cur"; then
+    echo "$cur"
+    return 0
+  fi
+  if ! port_is_open "$cur"; then
+    echo "$cur"
+    return 0
+  fi
+
+  for p in 1443 5443 8443; do
+    port_is_open "$p" || { echo "$p"; return 0; }
+  done
+  p=1444
+  while [ "$p" -le 1600 ]; do
+    case "$p" in 5443|8443) p=$((p + 1)); continue ;; esac
+    port_is_open "$p" || { echo "$p"; return 0; }
+    p=$((p + 1))
+  done
+  echo "1443"
+  return 1
+}
+
+# После install/upgrade: если PORT занят чужим процессом — переключить
+# на предпочтительный свободный и перезапустить сервис OpenWrt.
+tg_ws_proxy_rs_ensure_listen_port() {
+  local cur need
+  [ -f "$TG_WS_PROXY_RS_CONF" ] || return 0
+  cur=$(tg_ws_proxy_rs_conf_get PORT)
+  [ -n "$cur" ] || cur=1443
+  need=$(tg_ws_proxy_rs_pick_listen_port) || need="$cur"
+
+  refresh_proc_cache
+  if proc_running tg-ws-proxy-rs && port_is_open "$cur" && [ "$need" = "$cur" ]; then
+    return 0
+  fi
+
+  if [ "$need" != "$cur" ]; then
+    warn "Порт $cur занят — переключаем слушатель на $need (приоритет: 1443, 5443, 8443)."
+    tg_ws_proxy_rs_conf_set PORT "$need" || return 1
+    tg_ws_proxy_rs_restart || true
+    info "PORT=$need (обновите tg:// ссылку на клиентах, если порт сменился)."
+    return 0
+  fi
+
+  if ! port_is_open "$cur"; then
+    tg_ws_proxy_rs_restart || true
+  fi
+  return 0
 }
 
 # Имя релизного архива — то, что инсталлер скачает и распакует. Меню нужно оно
@@ -4727,16 +5177,15 @@ tg_ws_proxy_rs_install() {
   fi
   info "Установка из релиза…"
   # --platform openwrt задаём явно; вывод показываем под отступом и без строк,
-  # которые дальше повторяет меню.
+  # которые дальше повторяет меню или относятся к бэкапам (мы их сразу сносим).
   out=$(sh "$script" --platform openwrt $upx_arg 2>&1)
   rc=$?
   rm -f "$script"
-  # Инсталлер красит вывод ANSI-кодами, поэтому сначала снимаем цвет (меню
-  # красит само), затем убираем строки, которые дальше повторяет меню: ссылку
-  # оно печатает само и только после проверки связи, а «Rollback backup»
-  # дублирует «Backup» тем же путём.
   esc=$(printf '\033')
-  printf '%s\n' "$out" | sed "s/${esc}\[[0-9;]*m//g" | grep -v -e '^Proxy link:' -e '^Rollback backup:' | sed 's/^/    /'
+  printf '%s\n' "$out" \
+    | sed "s/${esc}\[[0-9;]*m//g" \
+    | grep -v -e '^Proxy link:' -e '^Rollback backup:' -e '^Backup:' \
+    | sed 's/^/    /'
   if [ "$rc" -ne 0 ]; then
     error "install.sh завершился с ошибкой."
     return 1
@@ -4749,6 +5198,8 @@ tg_ws_proxy_rs_install() {
   else
     info "Установлено: $(tg_ws_proxy_rs_version)"
   fi
+  tg_ws_proxy_rs_prune_backups || true
+  tg_ws_proxy_rs_ensure_listen_port || true
   return 0
 }
 
@@ -4769,7 +5220,14 @@ tg_ws_proxy_rs_restart() {
 # На выходе «ms домен» по возрастанию, только ответившие.
 tg_ws_proxy_rs_measure_domains() {
   local line dom ms
-  "$TG_WS_PROXY_RS_BIN" --check --default-domains 2>&1 | while IFS= read -r line; do
+  # Короткие таймауты: иначе мёртвые CF-домены тянут замер минутами.
+  (
+    export TG_WS_CONNECT_TIMEOUT=2
+    export TG_CF_CONNECT_TIMEOUT=2
+    export TG_UPSTREAM_CONNECT_TIMEOUT=2
+    export TG_HANDSHAKE_TIMEOUT=3
+    _tgws_exec_timeout 40 "$TG_WS_PROXY_RS_BIN" --check --default-domains 2>&1
+  ) | while IFS= read -r line; do
     case "$line" in
       *"[OK ]"*) ;;
       *) continue ;;
@@ -4793,6 +5251,7 @@ tg_ws_proxy_rs_probe() {
   }
 
   out=$(
+    probe_args=""
     trap 'rm -f "/tmp/tgws-conf.$$"' EXIT INT TERM
     scrub_and_source() {
       tr -d '\r' < "$1" > "/tmp/tgws-conf.$$" 2>/dev/null || true
@@ -4804,18 +5263,32 @@ tg_ws_proxy_rs_probe() {
     scrub_and_source "$TG_WS_PROXY_RS_CONF" 2>/dev/null
     scrub_and_source "$TG_WS_PROXY_RS_SECRET" 2>/dev/null
 
-    [ -n "$HOST" ] && export TG_HOST="$HOST"
-    [ -n "$LINK_IP" ] && export TG_LINK_IP="$LINK_IP"
-    export TG_SECRET="$SECRET"
-    # Community-список доменов здесь не включаем намеренно: он добавляет около
-    # 27 секунд на каждый прогон (31 с против 4 с в замере), а варианту лестницы
-    # не нужен — домены замеряются отдельно, один раз, до перебора.
-    [ -n "$CF_DOMAIN" ] && export TG_CF_DOMAIN="$CF_DOMAIN"
-    [ -n "$CF_WORKER_DOMAIN" ] && export TG_CF_WORKER_DOMAIN="$CF_WORKER_DOMAIN"
-    [ -n "$MTPROTO_PROXY" ] && export TG_MTPROTO_PROXY="$MTPROTO_PROXY"
+    [ -n "${HOST:-}" ] && export TG_HOST="$HOST"
+    [ -n "${LINK_IP:-}" ] && export TG_LINK_IP="$LINK_IP"
+    [ -n "${SECRET:-}" ] && export TG_SECRET="$SECRET"
+    [ -n "${CF_DOMAIN:-}" ] && export TG_CF_DOMAIN="$CF_DOMAIN"
+    [ -n "${CF_WORKER_DOMAIN:-}" ] && export TG_CF_WORKER_DOMAIN="$CF_WORKER_DOMAIN"
+    [ -n "${MTPROTO_PROXY:-}" ] && export TG_MTPROTO_PROXY="$MTPROTO_PROXY"
+
+    # Если CF_DOMAIN уже выставлен замером — убираем --default-domains, чтобы не
+    # перебирать весь список повторно. Если замер пустой — --default-domains нужен,
+    # иначе cfproxy/cfworker останутся без origin.
+    probe_args="${EXTRA_ARGS:-}"
+    if [ -n "${CF_DOMAIN:-}" ]; then
+      probe_args=$(printf '%s' "$probe_args" | sed 's/--default-domains//g' | tr -s ' ')
+    fi
+
+    # Агрессивные таймауты только для пробы (сервисный конфиг не трогаем);
+    # для ws://:80 (--cf-disable-tls) CF timeout чуть мягче.
+    export TG_WS_CONNECT_TIMEOUT=2
+    export TG_CF_CONNECT_TIMEOUT=3
+    export TG_UPSTREAM_CONNECT_TIMEOUT=2
+    export TG_HANDSHAKE_TIMEOUT=3
+    export TG_WS_FAIL_PROBE_TIMEOUT=2
+    export TG_TCP_FALLBACK_TIMEOUT=2
 
     # shellcheck disable=SC2086 # EXTRA_ARGS — список аргументов, как его пишет инсталлер
-    "$TG_WS_PROXY_RS_BIN" --port "$port" --check-listener $EXTRA_ARGS 2>&1
+    _tgws_exec_timeout 30 "$TG_WS_PROXY_RS_BIN" --port "$port" --check-listener $probe_args 2>&1
   )
 
   # В том же прогоне проверяются и CF-домены из конфига, поэтому вердикт берём
@@ -4828,18 +5301,28 @@ tg_ws_proxy_rs_probe() {
 }
 
 # Варианты лестницы: индекс → DC_IP | EXTRA_ARGS | описание.
-# Порядок здесь — порядок перебора; в списке для пользователя они сортируются
-# по замеру.
+# С 21.11.2026 у многих провайдеров помогает --cf-disable-tls (plaintext ws://:80
+# проходит, когда CF TLS режут), поэтому ставим эти варианты первыми.
 tg_ws_proxy_rs_variant() {
   case "$1" in
     1) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
-         "--pinned-upstream ws,cfproxy,tcp" "прямой WebSocket (ws → cfproxy → tcp)" ;;
+         "--default-domains --cf-disable-tls --pinned-upstream cfproxy,cfworker,ws" \
+         "cfproxy ws://:80 (без TLS CF) — часто единственный рабочий" ;;
     2) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
-         "--pinned-upstream ws,cfproxy,tcp --fronting-domain $TG_WS_PROXY_RS_FRONTING_DOMAIN" \
+         "--default-domains --cf-disable-tls --pinned-upstream cfworker,cfproxy,ws" \
+         "cfworker→cfproxy по ws://:80 (без TLS CF)" ;;
+    3) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
+         "--default-domains --pinned-upstream cfworker,cfproxy,ws,tcp" \
+         "CF-first TLS: cfworker → cfproxy → ws" ;;
+    4) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
+         "--default-domains --pinned-upstream cfproxy,ws,tcp" \
+         "cfproxy → ws → tcp (TLS)" ;;
+    5) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
+         "--default-domains --pinned-upstream ws,cfproxy,tcp" \
+         "прямой WebSocket (ws → cfproxy → tcp)" ;;
+    6) printf '%s|%s|%s\n' "$TG_WS_PROXY_RS_DC_TARGETS" \
+         "--default-domains --pinned-upstream ws,cfproxy,tcp --fronting-domain $TG_WS_PROXY_RS_FRONTING_DOMAIN" \
          "прямой WebSocket с фронтингом SNI" ;;
-    3) printf '%s|%s|%s\n' "" "" "лестница по умолчанию (cfproxy → tcp)" ;;
-    4) printf '%s|%s|%s\n' "" "--cf-disable-tls" \
-         "cfproxy поверх ws:// (порт 80 вместо 443)" ;;
     *) return 1 ;;
   esac
 }
@@ -4849,9 +5332,9 @@ tg_ws_proxy_rs_variant() {
 # Сервис не перезапускается: проба поднимает собственный слушатель и читает
 # конфиг с диска.
 tg_ws_proxy_rs_probe_variants() {
-  local i row dc args label ms
+  local i row dc args label ms total=6
   TG_WS_PROXY_RS_RESULTS=""
-  info "Проверяю варианты (по одному прогону на каждый, это самая долгая часть)…"
+  info "Проверяю варианты (до ~30 с на каждый, всего $total; сначала без TLS CF)…"
   i=1
   while :; do
     row=$(tg_ws_proxy_rs_variant "$i") || break
@@ -4859,15 +5342,16 @@ tg_ws_proxy_rs_probe_variants() {
     args=$(printf '%s' "$row" | cut -d'|' -f2)
     label=$(printf '%s' "$row" | cut -d'|' -f3)
 
-    # Ничего не печатаем: итог покажет список ниже, а строка на каждый вариант
-    # его же и дублировала.
+    info "  [$i/$total] $label …"
     tg_ws_proxy_rs_conf_set DC_IP "$dc"
     tg_ws_proxy_rs_conf_set EXTRA_ARGS "$args"
     if tg_ws_proxy_rs_probe; then
       ms="$TG_WS_PROXY_RS_LAST_MS"; [ -n "$ms" ] || ms=0
+      info "  [$i/$total] OK ${ms}ms"
       TG_WS_PROXY_RS_RESULTS="$TG_WS_PROXY_RS_RESULTS$i|$ms|OK|$label
 "
     else
+      info "  [$i/$total] FAIL"
       TG_WS_PROXY_RS_RESULTS="$TG_WS_PROXY_RS_RESULTS$i|999999|FAIL|$label
 "
     fi
@@ -4876,37 +5360,22 @@ tg_ws_proxy_rs_probe_variants() {
   return 0
 }
 
-# Печатает список проверенных путей: обычные — с временем и пометкой быстрейшего,
-# запасной режим TLS-MITM — отдельной строкой ниже: он для сломанного TLS, а не
-# для скорости, и часто оказывается быстрее всех просто потому, что идёт по
-# открытому HTTP.
+# Печатает список проверенных путей с пометкой быстрейшего OK.
 tg_ws_proxy_rs_show_variants() {
-  local rows normal fallback
+  local rows
   rows=$(printf '%s' "$TG_WS_PROXY_RS_RESULTS" | grep -v '^$')
   [ -n "$rows" ] || return 1
-  normal=$(printf '%s\n' "$rows" | awk -F'|' '$1 != 4')
-  fallback=$(printf '%s\n' "$rows" | awk -F'|' '$1 == 4')
 
-  TG_WS_PROXY_RS_BEST_IDX=$(printf '%s\n' "$normal" | awk -F'|' '$3 == "OK" { print $2 " " $1 }' | sort -n | awk 'NR == 1 { print $2 }')
+  TG_WS_PROXY_RS_BEST_IDX=$(printf '%s\n' "$rows" | awk -F'|' '$3 == "OK" { print $2 " " $1 }' | sort -n | awk 'NR == 1 { print $2 }')
 
   echo
   printf '%s\n' "${BOLD}Проверенные пути:${NC}"
-  printf '%s\n' "$normal" | awk -F'|' -v best="$TG_WS_PROXY_RS_BEST_IDX" '
+  printf '%s\n' "$rows" | awk -F'|' -v best="$TG_WS_PROXY_RS_BEST_IDX" '
     {
-      n++
       mark = ($1 == best) ? "   <- быстрейший" : ""
-      if ($3 == "OK") printf "  [%d] OK   %5sms  %s%s\n", n, $2, $4, mark
-      else            printf "  [%d] FAIL         %s\n", n, $4
+      if ($3 == "OK") printf "  [%d] OK   %5sms  %s%s\n", $1, $2, $4, mark
+      else            printf "  [%d] FAIL         %s\n", $1, $4
     }'
-  if [ -n "$fallback" ]; then
-    echo
-    printf '%s\n' "  запасной режим (TLS-MITM, метаданные идут открыто):"
-    printf '%s\n' "$fallback" | awk -F'|' '
-      {
-        if ($3 == "OK") printf "  [%d] OK   %5sms  %s\n", $1, $2, $4
-        else            printf "  [%d] FAIL         %s\n", $1, $4
-      }'
-  fi
   return 0
 }
 
@@ -4985,6 +5454,8 @@ tg_ws_proxy_rs_tune() {
   domains=$(tg_ws_proxy_rs_measure_domains | head -"$TG_WS_PROXY_RS_TOP_DOMAINS")
   if [ -z "$domains" ]; then
     warn "Ни один CF-домен не ответил — оставляем список по умолчанию."
+    warn "Если CF/workers режет провайдер: добавьте cloudflare.com и workers.dev"
+    warn "в hostlist nfqws2 (или свой --cf-domain в Cloudflare, SSL Flexible)."
   else
     best=$(printf '%s\n' "$domains" | tr '\n' ',' | sed 's/,$//')
     tg_ws_proxy_rs_conf_set CF_DOMAIN "$best"
@@ -5042,6 +5513,7 @@ menu_tg_ws_proxy_rs() {
 
   if is_tg_ws_proxy_rs_installed; then
     info "TG WS Proxy Rust — установлено $(tg_ws_proxy_rs_version)"
+    tg_ws_proxy_rs_prune_backups 2>/dev/null || true
     if confirm_yes "Переустановить/обновить из последнего релиза?"; then
       tg_ws_proxy_rs_install || return 1
     fi
@@ -5063,34 +5535,47 @@ menu_tg_ws_proxy_rs() {
   # На чистой установке подбор не спрашивают: только что поставили — незачем
   # оставлять прокси невыверенным. Спрашиваем при повторном заходе.
   if [ "$fresh" = "1" ] || confirm_yes "Подобрать параметры и проверить?"; then
-    backup_file "$TG_WS_PROXY_RS_CONF"
-    tg_ws_proxy_rs_prune_backups
+    tg_ws_proxy_rs_prune_backups || true
     if tg_ws_proxy_rs_tune; then
       echo
       info "Связь проверена: resPQ от DC Telegram."
-    else
-      echo
-      warn "Связь не подтвердилась. Последние строки лога:"
-      tail -n 8 "$TG_WS_PROXY_RS_LOG" 2>/dev/null | sed 's/^/    /'
+      tg_ws_proxy_rs_print_link
+      return 0
     fi
+    echo
+    warn "Связь не подтвердилась — с этой сети до Telegram пути нет."
+    warn "tg-ws-proxy без рабочего CF/DC/MTProto бесполезен (только память/CPU)."
+    tail -n 6 "$TG_WS_PROXY_RS_LOG" 2>/dev/null | sed 's/^/    /'
+    echo
+    if confirm_yes "Удалить tg-ws-proxy-rs (бинарь + конфиг)?"; then
+      remove_tg_ws_proxy_rs force
+      return 0
+    fi
+    warn "Оставлен как есть. Ссылка, скорее всего, в Telegram не заработает."
   fi
 
   tg_ws_proxy_rs_print_link
 }
 
+# $1=force — без вопросов снести и конфиг (после провала всех путей)
 remove_tg_ws_proxy_rs() {
+  local force="${1:-}"
   is_tg_ws_proxy_rs_installed || { warn "tg-ws-proxy-rs не установлен."; return 0; }
-  [ -x "$TG_WS_PROXY_RS_INIT" ] && "$TG_WS_PROXY_RS_INIT" stop 2>/dev/null
+  if [ -x "$TG_WS_PROXY_RS_INIT" ]; then
+    "$TG_WS_PROXY_RS_INIT" stop 2>/dev/null || true
+    "$TG_WS_PROXY_RS_INIT" disable 2>/dev/null || true
+  fi
   rm -f "$TG_WS_PROXY_RS_INIT" "$TG_WS_PROXY_RS_BIN"
   info "tg-ws-proxy-rs удалён."
   if [ -d "$TG_WS_PROXY_RS_CONF_DIR" ]; then
-    if confirm_no "Удалить конфиг и секрет ($TG_WS_PROXY_RS_CONF_DIR)?"; then
+    if [ "$force" = "force" ] || confirm_no "Удалить конфиг и секрет ($TG_WS_PROXY_RS_CONF_DIR)?"; then
       rm -rf "$TG_WS_PROXY_RS_CONF_DIR"
       info "Каталог $TG_WS_PROXY_RS_CONF_DIR удалён."
     else
       info "Конфиг и секрет оставлены в $TG_WS_PROXY_RS_CONF_DIR."
     fi
   fi
+  tg_ws_proxy_rs_prune_backups || true
   return 0
 }
 
@@ -5605,9 +6090,10 @@ parse_fake_blobs() {
       cur = substr(line, 1, RLENGTH - 1)
     }
 
-    # Токены --blob=name:path (пробелы/табы как разделители)
+    # Токены --blob=name:path (включая первую строку вида NFQWS_BASE_ARGS="--blob=...")
     n = split(line, tok, /[ \t]+/)
     for (i = 1; i <= n; i++) {
+      sub(/^NFQWS_[A-Z0-9_]*=["\047]?/, "", tok[i])
       if (tok[i] ~ /^--blob=/) {
         rest = substr(tok[i], 8)   # после --blob=
         colon = index(rest, ":")
@@ -5625,12 +6111,13 @@ parse_fake_blobs() {
       }
     }
 
-    # fake:blob=NAME (не hex) — basename резолвим в END (после всего map)
-    if (index(line, "fake:blob=") == 0) next
+    # fake:blob=NAME / tls_fake_disorder:blob=NAME / fake_disorder:blob=NAME / seqovl_pattern=NAME
+    if (index(line, "blob=") == 0 && index(line, "seqovl_pattern=") == 0) next
     tmp = line
-    while (match(tmp, /fake:blob=[^: \t"]+/)) {
+    while (match(tmp, /((fake|tls_fake_disorder|fake_disorder):blob=|seqovl_pattern=)[^: \t"\047]+/)) {
       fb = substr(tmp, RSTART, RLENGTH)
-      name = substr(fb, 11)   # после fake:blob=
+      eq = index(fb, "=")
+      name = substr(fb, eq + 1)
       tmp = substr(tmp, RSTART + RLENGTH)
       if (name == "" || name ~ /^0[xX]/) continue
       if (name in seen) continue
@@ -5658,17 +6145,9 @@ parse_fake_blobs() {
 list_repo_blobs() {
   # 1) strategies/blobs/SHA256SUMS  2) GitHub API  3) встроенный fallback
   local cache="/tmp/nfqws-repo-blobs.list"
-  local now mtime age=999999 list
+  local list
 
-  now=$(date +%s 2>/dev/null || echo 0)
-  if [ -f "$cache" ] && [ -s "$cache" ]; then
-    if mtime=$(stat -c %Y "$cache" 2>/dev/null) || mtime=$(date -r "$cache" +%s 2>/dev/null); then
-      age=$((now - mtime))
-    else
-      age=0
-    fi
-  fi
-  if [ -f "$cache" ] && [ "$age" -lt 3600 ] && [ -s "$cache" ]; then
+  if _cache_is_fresh "$cache" 3600; then
     cat "$cache"
     return 0
   fi
@@ -5694,8 +6173,9 @@ list_repo_blobs() {
   fi
 
   printf '%s\n' \
-    ACTIVE_DISCORD_UDP.bin ACTIVE_GAME_UDP.bin \
     discord-ip-discovery-without-port.bin \
+    legacy_default_http.bin legacy_default_tls.bin legacy_quic.bin \
+    legacy_zero256.bin legacy_zero64.bin \
     quic_initial.bin quic_initial_4pda_to.bin quic_initial_5ka_ru.bin \
     quic_initial_dbankcloud_ru.bin quic_initial_leagueoflegends.com.bin \
     quic_initial_lemana_pro.bin quic_initial_rr1kyber2.bin quic_initial_rutube_ru.bin \
@@ -5706,9 +6186,11 @@ list_repo_blobs() {
     stun.bin stun2.bin \
     tls_burgerkingrus_ru.bin tls_cf1.bin tls_clienthello.bin \
     tls_clienthello_4pda_to.bin tls_clienthello_5ka_ru.bin \
-    tls_clienthello_awswaf_com.bin tls_clienthello_max_ru.bin \
+    tls_clienthello_awswaf_com.bin tls_clienthello_firpo_ru.bin \
+    tls_clienthello_max_ru.bin tls_clienthello_retext_ai.bin \
     tls_clienthello_sochi_park.bin tls_clienthello_steam_chat_com.bin \
-    tls_clienthello_steamstatic_com.bin tls_clienthello_teamspeak_com.bin \
+    tls_clienthello_steam_chat_com_full.bin tls_clienthello_steamstatic_com.bin \
+    tls_clienthello_teamspeak_com.bin tls_clienthello_teamspeak_com_full.bin \
     tls_clienthello_www_google_com.bin tls_clienthello_www_sferum_ru.bin \
     tls_gosuslugi.bin tls_lordfilm.bin tls_magnit.bin tls_sber.bin
 }
@@ -5856,7 +6338,24 @@ menu_change_fake_blob() {
 
   local tmp="/tmp/nfqws-fakeblob-edit-$$.conf"
   if grep -qE -- "--blob=${sel_name}:" "$conf"; then
-    sed -E "s|--blob=${sel_name}:[^[:space:]\"]*|--blob=${sel_name}:@${new_path}|g" "$conf" > "$tmp"
+    awk -v key="--blob=${sel_name}:" -v rep="--blob=${sel_name}:@${new_path}" '
+      {
+        out = ""
+        line = $0
+        while ((pos = index(line, key)) > 0) {
+          out = out substr(line, 1, pos - 1) rep
+          rest = substr(line, pos + length(key))
+          end = 1
+          while (end <= length(rest)) {
+            ch = substr(rest, end, 1)
+            if (ch == " " || ch == "\t" || ch == "\"" || ch == "\047") break
+            end++
+          }
+          line = substr(rest, end)
+        }
+        print out line
+      }
+    ' "$conf" > "$tmp"
   else
     warn "В конфиге нет --blob=${sel_name}:... — добавляю в NFQWS_BASE_ARGS."
     _conf_ensure_blob_arg "$conf" "$sel_name" "$new_path" "$tmp" || : > "$tmp"
@@ -5875,8 +6374,11 @@ menu_change_fake_blob() {
 
   echo
   if confirm_yes "Перезапустить сервис nfqws${NFQWS_VER}?"; then
-    service_restart "$(nfqws_init_path "$NFQWS_VER")"
-    info "Сервис перезапущен."
+    if service_restart "$(nfqws_init_path "$NFQWS_VER")"; then
+      info "Сервис перезапущен."
+    else
+      warn "Не удалось перезапустить сервис nfqws${NFQWS_VER}."
+    fi
   else
     info "Перезапуск пропущен — примените вручную."
   fi
@@ -6018,10 +6520,12 @@ _opkg_quiet() {
 }
 
 opkg_upgrade_all() {
-  local pkgs="" dpi_loc="" dpi_rem=""
+  local pkgs="" skipped="" dpi_loc="" dpi_rem=""
   echo
   info "$LBL_U"
   if [ "$(pkg_backend)" = "apk" ]; then
+    warn "Массовое обновление через apk upgrade затрагивает системные пакеты OpenWrt."
+    confirm_no "Выполнить apk upgrade для всех пакетов?" || { info "Отменено."; return 0; }
     info "apk update && apk upgrade ..."
     if ! _opkg_quiet pkg_update; then
       error "apk update не удался."
@@ -6032,12 +6536,18 @@ opkg_upgrade_all() {
       return 1
     fi
   else
+    warn "Массовое обновление системных пакетов OpenWrt небезопасно для kernel/kmod-*."
+    confirm_no "Обновить пользовательские пакеты (исключая kernel/kmod-*)?" || { info "Отменено."; return 0; }
     info "opkg update ..."
     if ! _opkg_quiet opkg update; then
       error "opkg update не удался."
       return 1
     fi
-    pkgs=$(opkg list-upgradable 2>/dev/null | awk '{print $1}')
+    skipped=$(opkg list-upgradable 2>/dev/null | awk '$1 == "kernel" || $1 ~ /^kmod-/ {print $1}')
+    pkgs=$(opkg list-upgradable 2>/dev/null | awk '$1 != "kernel" && $1 !~ /^kmod-/ {print $1}')
+    if [ -n "$skipped" ]; then
+      warn "Пропущены ядерные пакеты (обновляйте через sysupgrade): $(printf '%s ' $skipped)"
+    fi
     if [ -n "$pkgs" ]; then
       info "Обновление доступных пакетов: $(printf '%s ' $pkgs)"
       if ! _opkg_quiet opkg upgrade $pkgs; then
@@ -6045,7 +6555,7 @@ opkg_upgrade_all() {
         return 1
       fi
     else
-      info "Все пакеты opkg уже обновлены."
+      info "Все пользовательские пакеты opkg уже обновлены."
     fi
   fi
   refresh_opkg_cache
@@ -6061,9 +6571,7 @@ opkg_upgrade_all() {
       info "Обновление dpi-detector${dpi_loc:+ ($dpi_loc → ${dpi_rem:-latest})}..."
       export DPI_INSTALL_DIR="/usr/bin"
       if run_remote_sh "${DPI_DETECTOR_INSTALL_URL:-https://raw.githubusercontent.com/Runnin4ik/dpi-detector/rust/install.sh}"; then
-        if [ ! -x /usr/bin/dpi-detector ] && [ -x /tmp/dpi-detector ]; then
-          cp -f /tmp/dpi-detector /usr/bin/dpi-detector 2>/dev/null && chmod +x /usr/bin/dpi-detector
-        fi
+        _dpi_detector_promote || true
         info "dpi-detector обновлён."
       else
         warn "Не удалось обновить dpi-detector."
@@ -6143,7 +6651,7 @@ service_upx_compress() {
   if [ -n "$svc_init" ]; then
     info "Запуск остановленных сервисов..."
     for init_upx in $svc_init; do
-      service_restart "$init_upx"
+      service_restart "$init_upx" || warn "Не удалось запустить $init_upx."
     done
   fi
   info "Готово."
@@ -6242,12 +6750,24 @@ mirror_apply() {
   info "  Текущее: $cur"
   info "  Новое:   $new"
 
+  local mtmp
   for f in $files; do
     [ -f "$f" ] || continue
     if grep -qF "$cur" "$f" 2>/dev/null; then
       [ -f "${f}.orig" ] || cp -p "$f" "${f}.orig"
       cp -p "$f" "${f}.bak"
-      sed -i "s|${cur}|${new}|g" "$f"
+      mtmp="${f}.tmp.$$"
+      awk -v old="$cur" -v rep="$new" '
+        {
+          line = $0
+          out = ""
+          while ((pos = index(line, old)) > 0) {
+            out = out substr(line, 1, pos - 1) rep
+            line = substr(line, pos + length(old))
+          }
+          print out line
+        }
+      ' "$f" > "$mtmp" && mv -f "$mtmp" "$f" || { rm -f "$mtmp"; continue; }
       count=$((count + 1))
       info "  Обновлён файл: $f"
     fi
@@ -6260,6 +6780,9 @@ mirror_apply() {
 
   info "Файлы обновлены ($count). Проверяем доступность репозиториев (pkg_update)..."
   if pkg_update; then
+    for f in $files; do
+      rm -f "${f}.bak" 2>/dev/null || true
+    done
     info "Успешно! Репозитории доступны через зеркало: $new"
     refresh_opkg_cache
   else
@@ -6273,6 +6796,9 @@ mirror_apply() {
       pkg_update >/dev/null 2>&1 || true
       info "Изменения откатаны."
     else
+      for f in $files; do
+        rm -f "${f}.bak" 2>/dev/null || true
+      done
       warn "Изменения сохранены. При необходимости выберите другое зеркало или восстановите оригинал."
     fi
   fi
@@ -6492,7 +7018,7 @@ menu_service() {
 # В кэше лежат только версии с сервера, без сравнения: сравнение с
 # установленными делается при отрисовке, поэтому после обновления метка
 # исчезает сразу и перепроверка для этого не нужна.
-UPD_CACHE="${CACHE_DIR}/updates.cache"
+UPD_CACHE="${RUNTIME_CACHE_DIR}/updates.cache"
 
 # Версия скрипта меню: первые 2 КБ файла через зеркала — 200 КБ тянуть незачем.
 upd_menu_version() {
@@ -6563,7 +7089,7 @@ upd_release_tag_any() {   # $1 = owner/repo
 # пакеты: у остальных сравнивать не с чем.
 upd_check_bg() {
   local tmp="${UPD_CACHE}.tmp.$$" ver pair
-  mkdir -p "$CACHE_DIR" 2>/dev/null || true
+  mkdir -p "$RUNTIME_CACHE_DIR" 2>/dev/null || true
   : > "$tmp" || return 1
   ver=$(upd_menu_version 2>/dev/null) || ver=""
   [ -n "$ver" ] && printf 'menu %s\n' "$ver" >> "$tmp"
@@ -6655,7 +7181,7 @@ ensure_single_instance() {
     _menu_is_menu_pid "$p" || continue
     warn "Лишний процесс меню (PID $p) — завершаем..."
     _menu_kill_pid "$p"
-    rm -f /tmp/*."$p" /tmp/*-"$p" /tmp/*."$p".* /tmp/*-"$p".* 2>/dev/null || true
+    rm -f /tmp/nfqws-*."$p" /tmp/nfqws-*-"$p" /tmp/nfqws-*."$p".* /tmp/nfqws-*-"$p".* 2>/dev/null || true
   done
   mkdir -p "$(dirname "$MENU_PIDFILE")" 2>/dev/null || true
   printf '%s\n' "$$" > "$MENU_PIDFILE"
@@ -6666,7 +7192,7 @@ upd_cleanup() {
   [ -n "${UPD_JOB:-}" ] && kill "$UPD_JOB" 2>/dev/null
   rm -f "${UPD_CACHE}.tmp.$$" 2>/dev/null
   rm -f "${MENU_PIDFILE:-/tmp/nfqws-menu.pid}" 2>/dev/null
-  rm -f /tmp/*."$$" /tmp/*-"$$" /tmp/*."$$".* /tmp/*-"$$".* 2>/dev/null || true
+  rm -f /tmp/nfqws-*."$$" /tmp/nfqws-*-"$$" /tmp/nfqws-*."$$".* /tmp/nfqws-*-"$$".* 2>/dev/null || true
   return 0
 }
 
@@ -6918,9 +7444,9 @@ main_menu() {
       exit 1      # stdin закрыт: как и раньше, выходим из меню
     fi
 
-    # || true — при set -e любой return 1 из пункта не должен завершать скрипт
-    run_menu_choice "$choice"
-    rc=$?
+    # При set -e return 1/2 из run_menu_choice не должен прерывать цикл до проверки rc
+    rc=0
+    run_menu_choice "$choice" || rc=$?
     [ "$rc" = 2 ] && exit 0
     [ "$choice" = "77" ] && continue
 
@@ -7076,8 +7602,8 @@ if [ -n "${1:-}" ]; then
   printf '%s\n' "${CYAN}${BOLD}NFQWS-MENU v${SCRIPT_VERSION}${NC} → $1 ($_arg)"
   echo
   detect_arch 2>/dev/null || true
-  run_menu_choice "$_arg"
-  rc=$?
+  rc=0
+  run_menu_choice "$_arg" || rc=$?
   [ "$rc" = 2 ] && exit 0
   [ "$rc" = 1 ] && exit 1
   exit 0
