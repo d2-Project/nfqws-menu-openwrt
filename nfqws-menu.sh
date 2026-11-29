@@ -12,7 +12,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.2.6"
+SCRIPT_VERSION="0.2.7"
 
 RAW_BASE="https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main"
 STRATEGIES_API="https://api.github.com/repos/Dea1hwa1cher/nfqws-menu-openwrt/contents/strategies"
@@ -458,52 +458,35 @@ _http_get_stdout() {
   fi
 }
 
-# Одна попытка HTTP GET в файл
-_http_get_file() {
-  local url="$1" dest="$2" iface="${3:-}"
+# Одна попытка HTTP GET в файл ($4 = 1 включает индикатор прогресса)
+_http_get_file_impl() {
+  local url="$1" dest="$2" iface="${3:-}" progress="${4:-0}"
   rm -f "$dest"
   if command -v curl >/dev/null 2>&1; then
-    if [ -n "$iface" ]; then
-      curl -fsSL --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" \
-        --interface "$iface" \
-        -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-        "$url" -o "$dest" 2>/dev/null
+    set -- -fL --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" -o "$dest"
+    [ -n "$iface" ] && set -- "$@" --interface "$iface"
+    if [ "$progress" = "1" ]; then
+      curl "$@" --progress-bar "$url"
     else
-      curl -fsSL --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" \
-        -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-        "$url" -o "$dest" 2>/dev/null
+      curl "$@" -sS -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' "$url" 2>/dev/null
     fi
   elif [ -z "$iface" ] && command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" -T "$WGET_TIMEOUT" --no-cache "$url" 2>/dev/null || \
-      wget -qO "$dest" -T "$WGET_TIMEOUT" "$url" 2>/dev/null
+    if [ "$progress" = "1" ]; then
+      # без -q — показывает % / скорость
+      wget -O "$dest" -T "$WGET_TIMEOUT" --no-cache "$url" || \
+        wget -O "$dest" -T "$WGET_TIMEOUT" "$url"
+    else
+      wget -qO "$dest" -T "$WGET_TIMEOUT" --no-cache "$url" 2>/dev/null || \
+        wget -qO "$dest" -T "$WGET_TIMEOUT" "$url" 2>/dev/null
+    fi
   else
     return 1
   fi
   [ -f "$dest" ] && [ -s "$dest" ]
 }
 
-# Скачивание с прогрессом (для больших файлов: rkn.list и т.п.)
-# curl: progress-bar; wget: обычный индикатор (без -q).
-_http_get_file_progress() {
-  local url="$1" dest="$2" iface="${3:-}"
-  rm -f "$dest"
-  if command -v curl >/dev/null 2>&1; then
-    if [ -n "$iface" ]; then
-      curl -fL --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" \
-        --interface "$iface" --progress-bar -o "$dest" "$url"
-    else
-      curl -fL --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" \
-        --progress-bar -o "$dest" "$url"
-    fi
-  elif [ -z "$iface" ] && command -v wget >/dev/null 2>&1; then
-    # без -q — показывает % / скорость
-    wget -O "$dest" -T "$WGET_TIMEOUT" --no-cache "$url" || \
-      wget -O "$dest" -T "$WGET_TIMEOUT" "$url"
-  else
-    return 1
-  fi
-  [ -f "$dest" ] && [ -s "$dest" ]
-}
+_http_get_file()          { _http_get_file_impl "$1" "$2" "${3:-}" 0; }
+_http_get_file_progress() { _http_get_file_impl "$1" "$2" "${3:-}" 1; }
 
 # Как download_file, но с отображением хода (stderr).
 # ---------------------------------------------------------------------------
@@ -966,11 +949,23 @@ backup_file() {
   cp -a "$f" "$dest" && info "Бэкап: $dest"
 }
 
+# Атомарная sed-фильтрация файла (защита от усечения при сбое записи)
+_sed_inplace_atomic() {
+  local expr="$1" f="$2" tmp="${2}.tmp.$$"
+  [ -f "$f" ] || return 0
+  if sed "$expr" "$f" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # Стратегии: подменяем возможные оставшиеся /opt пути под OpenWrt
 strategy_retarget_paths() {
   local f="$1"
   [ -f "$f" ] || return 0
-  sed -i "s|/opt/etc/nfqws2/|${CONF_BASE_DIR}/nfqws2/|g; s|/opt/etc/nfqws/|${CONF_BASE_DIR}/nfqws/|g; s|/opt/var/log/|/var/log/|g" "$f" 2>/dev/null || true
+  _sed_inplace_atomic "s|/opt/etc/nfqws2/|${CONF_BASE_DIR}/nfqws2/|g; s|/opt/etc/nfqws/|${CONF_BASE_DIR}/nfqws/|g; s|/opt/var/log/|/var/log/|g" "$f" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1046,6 +1041,7 @@ _arch_from_opkg_conf() {
     esac
   done < "$conf"
   [ -n "$from_url" ] && printf '%s\n' "$from_url"
+  return 0
 }
 
 # Строка под заголовком: Модель: WR3000P (KN-3811) 5.1.5 aarch64
@@ -1096,13 +1092,13 @@ detect_arch() {
   fi
 
   # 1) opkg print-architecture
-  ARCH_RAW=$(_arch_from_opkg)
+  ARCH_RAW=$(_arch_from_opkg || true)
   ARCH=$(_arch_normalize "$ARCH_RAW")
   [ -n "$ARCH" ] && ARCH_SOURCE="opkg"
 
   # 2) opkg.conf
   if [ -z "$ARCH" ]; then
-    ARCH_RAW=$(_arch_from_opkg_conf)
+    ARCH_RAW=$(_arch_from_opkg_conf || true)
     ARCH=$(_arch_normalize "$ARCH_RAW")
     [ -n "$ARCH" ] && ARCH_SOURCE="conf"
   fi
@@ -1709,7 +1705,7 @@ fetch_pkg_version_file() {
 
 # Прямая установка .ipk / .apk из GitHub Releases (обход блокировок фидов)
 install_package_direct() {
-  local pkg="$1" ver repo fn ext backend dest dl_ok=0 u url1 url2 url3
+  local pkg="$1" ver repo fn ext backend dest dl_ok=0 cand u url1 url2 url3 url4
   need_arch || return 1
   backend=$(pkg_backend)
   ext="ipk"
@@ -1790,8 +1786,8 @@ install_package_direct() {
 
   # Остановка сервиса перед обновлением бинарника
   case "$pkg" in
-    nfqws2-keenetic) stop_nfqws2_hard ;;
-    nfqws-keenetic)  stop_nfqws1_hard ;;
+    nfqws2-keenetic) _stop_nfqws_hard 2 ;;
+    nfqws-keenetic)  _stop_nfqws_hard 1 ;;
   esac
 
   info "Установка ${fn}..."
@@ -2232,6 +2228,14 @@ check_lua() {
 }
 
 # Универсальная проверка отсутствующих файлов из конфига
+# Парное имя списка для совместимости user-extra.list <-> user_extra.list
+_list_alt_name() {
+  case "$1" in
+    user-extra.list) printf '%s\n' "user_extra.list" ;;
+    user_extra.list) printf '%s\n' "user-extra.list" ;;
+  esac
+}
+
 # $1=label $2=conf $3=extractor_func $4=repo_subdir $5=ask_msg
 check_conf_files() {
   local label="$1" conf="$2" extractor="$3" repo_sub="$4" ask_msg="$5"
@@ -2256,11 +2260,9 @@ check_conf_files() {
       # Проверка парного имени user-extra.list <-> user_extra.list на роутере
       dir_p="$(dirname "$path")"
       base_p="$(basename "$path")"
+      alt_name=$(_list_alt_name "$base_p")
       alt_p=""
-      case "$base_p" in
-        user-extra.list) alt_p="$dir_p/user_extra.list" ;;
-        user_extra.list) alt_p="$dir_p/user-extra.list" ;;
-      esac
+      [ -n "$alt_name" ] && alt_p="${dir_p}/${alt_name}"
       if [ -n "$alt_p" ] && [ -f "$alt_p" ]; then
         ln -sf "$alt_p" "$path" 2>/dev/null || cp -f "$alt_p" "$path" 2>/dev/null || true
       fi
@@ -2292,11 +2294,7 @@ check_conf_files() {
     if download_file "${RAW_BASE}/strategies/${repo_sub}/${name}" "$path"; then
       info "  готово"
     else
-      alt_name=""
-      case "$name" in
-        user-extra.list) alt_name="user_extra.list" ;;
-        user_extra.list) alt_name="user-extra.list" ;;
-      esac
+      alt_name=$(_list_alt_name "$name")
       if [ -n "$alt_name" ] && download_file "${RAW_BASE}/strategies/${repo_sub}/${alt_name}" "$path"; then
         info "  готово (fallback $alt_name)"
       else
@@ -2444,7 +2442,7 @@ check_lists() { check_conf_files "lists" "$2" extract_list_paths "lists" "Ска
 
 # Создать отсутствующие list-файлы из conf (пустые), чтобы демон не падал на hostlist/ipset.
 ensure_conf_list_files() {
-  local conf="$1" paths path dir_p base_p alt_p
+  local conf="$1" paths path dir_p base_p alt_name alt_p
   [ -n "$conf" ] && [ -f "$conf" ] || return 0
   paths=$(extract_list_paths "$conf")
   [ -n "$paths" ] || return 0
@@ -2453,11 +2451,9 @@ ensure_conf_list_files() {
     dir_p=$(dirname "$path")
     base_p=$(basename "$path")
     mkdir -p "$dir_p"
+    alt_name=$(_list_alt_name "$base_p")
     alt_p=""
-    case "$base_p" in
-      user-extra.list) alt_p="$dir_p/user_extra.list" ;;
-      user_extra.list) alt_p="$dir_p/user-extra.list" ;;
-    esac
+    [ -n "$alt_name" ] && alt_p="${dir_p}/${alt_name}"
     if [ -n "$alt_p" ] && [ -f "$alt_p" ]; then
       ln -sf "$alt_p" "$path" 2>/dev/null || cp -f "$alt_p" "$path" 2>/dev/null || true
     fi
@@ -2508,11 +2504,7 @@ update_lists() {
       info "  → $path"
       count=$((count + 1))
     else
-      alt_name=""
-      case "$name" in
-        user-extra.list) alt_name="user_extra.list" ;;
-        user_extra.list) alt_name="user-extra.list" ;;
-      esac
+      alt_name=$(_list_alt_name "$name")
       if [ -n "$alt_name" ] && download_file "${RAW_BASE}/strategies/lists/${alt_name}" "$tmp_dl"; then
         mv -f "$tmp_dl" "$path"
         info "  → $path (fallback $alt_name)"
@@ -5657,9 +5649,10 @@ _telemt_detect_core_arch() {
 
 install_luci_telemt() {
   local core_arch sel_arch="" core_fn core_url luci_fn luci_url
-  local dest_core dest_luci backend arch_choice
+  local dest_core dest_luci backend ext="ipk" arch_choice
 
   backend=$(pkg_backend)
+  [ "$backend" = "apk" ] && ext="apk"
   core_arch=$(_telemt_detect_core_arch)
 
   echo
@@ -5702,7 +5695,7 @@ install_luci_telemt() {
       core_fn="telemt_${TELEMT_OWRT_VER}_${sel_arch}.ipk"
     fi
     core_url="https://github.com/${TELEMT_OWRT_REPO}/releases/download/${TELEMT_OWRT_TAG}/${core_fn}"
-    dest_core="/tmp/${core_fn}"
+    dest_core="/tmp/nfqws-telemt-core-$$.${ext}"
 
     info "Скачивание ядра telemt (${core_fn})..."
     rm -f "$dest_core"
@@ -5730,7 +5723,7 @@ install_luci_telemt() {
     luci_fn="luci-app-telemt_${LUCI_TELEMT_VER}-r1_all.ipk"
   fi
   luci_url="https://github.com/${LUCI_TELEMT_REPO}/releases/download/${LUCI_TELEMT_VER}/${luci_fn}"
-  dest_luci="/tmp/${luci_fn}"
+  dest_luci="/tmp/nfqws-telemt-luci-$$.${ext}"
 
   info "Скачивание веб-интерфейса ${luci_fn}..."
   rm -f "$dest_luci"
@@ -5743,7 +5736,6 @@ install_luci_telemt() {
       luci_fn="luci-app-telemt_3.4.0_all.ipk"
     fi
     luci_url="https://github.com/${LUCI_TELEMT_REPO}/releases/download/3.4.0/${luci_fn}"
-    dest_luci="/tmp/${luci_fn}"
     if ! download_file "$luci_url" "$dest_luci" progress; then
       error "Не удалось скачать luci-app-telemt."
       rm -f "$dest_luci"
@@ -5997,13 +5989,10 @@ is_awg_openwrt_installed() {
 remove_awg_openwrt() {
   pkg_remove luci-i18n-amneziawg-ru luci-proto-amneziawg luci-app-amneziawg amneziawg-tools kmod-amneziawg 2>/dev/null || true
   if [ -f /etc/opkg/customfeeds.conf ]; then
-    sed -i '\|^[[:space:]]*src/gz[[:space:]][[:space:]]*awg[[:space:]]|d' /etc/opkg/customfeeds.conf 2>/dev/null || true
-    sed -i '\|2grey\.github\.io/awg-openwrt|d' /etc/opkg/customfeeds.conf 2>/dev/null || true
-    sed -i '\|slava-shchipunov\.github\.io/awg-openwrt|d' /etc/opkg/customfeeds.conf 2>/dev/null || true
+    _sed_inplace_atomic '\|^[[:space:]]*src/gz[[:space:]][[:space:]]*awg[[:space:]]|d; \|2grey\.github\.io/awg-openwrt|d; \|slava-shchipunov\.github\.io/awg-openwrt|d' /etc/opkg/customfeeds.conf || true
   fi
   if [ -f /etc/apk/repositories.d/customfeeds.list ]; then
-    sed -i '\|2grey\.github\.io/awg-openwrt|d' /etc/apk/repositories.d/customfeeds.list 2>/dev/null || true
-    sed -i '\|slava-shchipunov\.github\.io/awg-openwrt|d' /etc/apk/repositories.d/customfeeds.list 2>/dev/null || true
+    _sed_inplace_atomic '\|2grey\.github\.io/awg-openwrt|d; \|slava-shchipunov\.github\.io/awg-openwrt|d' /etc/apk/repositories.d/customfeeds.list || true
   fi
   rm -f /etc/apk/keys/awg-openwrt-feed.pem /tmp/awg-openwrt-feed.* 2>/dev/null || true
   refresh_opkg_cache
@@ -6145,6 +6134,7 @@ parse_fake_blobs() {
 list_repo_blobs() {
   # 1) strategies/blobs/SHA256SUMS  2) GitHub API  3) встроенный fallback
   local cache="/tmp/nfqws-repo-blobs.list"
+  local cache_tmp="/tmp/nfqws-repo-blobs-$$.tmp"
   local list
 
   if _cache_is_fresh "$cache" 3600; then
@@ -6159,7 +6149,8 @@ list_repo_blobs() {
       if (n ~ /\.bin$/) print n
     }' "$BLOBS_SHA256SUMS_CACHE" 2>/dev/null | sort -u)
     if [ -n "$list" ]; then
-      printf '%s\n' "$list" > "$cache"
+      printf '%s\n' "$list" > "$cache_tmp" && mv -f "$cache_tmp" "$cache"
+      rm -f "$cache_tmp"
       cat "$cache"
       return 0
     fi
@@ -6167,10 +6158,12 @@ list_repo_blobs() {
 
   if fetch_url "${STRATEGIES_API}/blobs" 2>/dev/null | \
       grep -oE '"name":[[:space:]]*"[^"]+\.bin"' | \
-      sed 's/.*"\([^"]*\.bin\)".*/\1/' | sort -u > "$cache" && [ -s "$cache" ]; then
+      sed 's/.*"\([^"]*\.bin\)".*/\1/' | sort -u > "$cache_tmp" && [ -s "$cache_tmp" ]; then
+    mv -f "$cache_tmp" "$cache"
     cat "$cache"
     return 0
   fi
+  rm -f "$cache_tmp"
 
   printf '%s\n' \
     discord-ip-discovery-without-port.bin \
@@ -6405,27 +6398,24 @@ _stop_nfqws_hard() {
   rm -f "$pidf"
 }
 
-stop_nfqws1_hard() { _stop_nfqws_hard 1; }
-stop_nfqws2_hard() { _stop_nfqws_hard 2; }
-
 # Удаление пакета nfqws* с предварительным kill
 remove_nfqws_pkg() {
   local pkg="$1"
   case "$pkg" in
     nfqws2-keenetic)
       info "Остановка nfqws2 перед удалением..."
-      stop_nfqws2_hard
+      _stop_nfqws_hard 2
       ;;
     nfqws-keenetic)
       info "Остановка nfqws перед удалением..."
-      stop_nfqws1_hard
+      _stop_nfqws_hard 1
       ;;
   esac
   pkg_remove "$pkg"
   # хвосты после remove
   case "$pkg" in
-    nfqws2-keenetic) stop_nfqws2_hard ;;
-    nfqws-keenetic)  stop_nfqws1_hard ;;
+    nfqws2-keenetic) _stop_nfqws_hard 2 ;;
+    nfqws-keenetic)  _stop_nfqws_hard 1 ;;
   esac
 }
 
@@ -6466,11 +6456,11 @@ menu_remove() {
     b|B|б|Б) remove_backups ;;
     a|A|а|А)
       if confirm_no "Точно удалить все пакеты NFQWS (и dpi-detector, если есть)?"; then
-        stop_nfqws2_hard
-        stop_nfqws1_hard
+        _stop_nfqws_hard 2
+        _stop_nfqws_hard 1
         pkg_remove nfqws-keenetic-web nfqws2-keenetic nfqws-keenetic 2>/dev/null || true
-        stop_nfqws2_hard
-        stop_nfqws1_hard
+        _stop_nfqws_hard 2
+        _stop_nfqws_hard 1
         remove_dpi_detector
         info "Удаление завершено."
       fi
@@ -7050,39 +7040,44 @@ upd_menu_version() {
   return 1
 }
 
-# Тег последнего стабильного релиза из редиректа releases/latest (без pre-release).
-upd_release_tag() {   # $1 = owner/repo
-  local url alt loc
-  command -v curl >/dev/null 2>&1 || return 1
-  url="https://github.com/$1/releases/latest"
-  for alt in $(github_alt_urls "$url"); do
-    loc=$(curl -sS -m 8 -o /dev/null -w '%{redirect_url}' "$alt" 2>/dev/null) || continue
-    case "$loc" in
-      */releases/tag/*)
-        printf '%s' "${loc##*/releases/tag/}" | sed 's/^v//'
-        return 0
-        ;;
-    esac
-  done
-  return 1
-}
-
-# Новейший релиз включая pre-release (API releases?per_page=1).
-# Нужен для dpi-detector: все теги — prerelease, /releases/latest пустой.
-upd_release_tag_any() {   # $1 = owner/repo
-  local repo="$1" url json tag
-  command -v curl >/dev/null 2>&1 || return 1
-  for url in \
-    "https://api.github.com/repos/${repo}/releases?per_page=1" \
-    "https://ghproxy.net/https://api.github.com/repos/${repo}/releases?per_page=1"
-  do
-    json=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' "$url" 2>/dev/null) || continue
+# Извлечь тег из GitHub Releases API (работает и с curl, и через _http_get_stdout/wget).
+_upd_fetch_release_tag_api() {   # $1 = api_url
+  local url alt json tag
+  for alt in $(github_alt_urls "$1"); do
+    if command -v curl >/dev/null 2>&1; then
+      json=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' "$alt" 2>/dev/null) || json=""
+    else
+      json=$(_http_get_stdout "$alt" 2>/dev/null) || json=""
+    fi
+    [ -n "$json" ] || continue
     tag=$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
     [ -n "$tag" ] || continue
     printf '%s' "$tag" | sed 's/^v//'
     return 0
   done
   return 1
+}
+
+# Тег последнего стабильного релиза: быстрый редирект releases/latest (curl),
+# либо fallback на API releases/latest через зеркала (в т.ч. для систем без curl).
+upd_release_tag() {   # $1 = owner/repo
+  local repo="$1" loc
+  if command -v curl >/dev/null 2>&1; then
+    loc=$(curl -sS -m 8 -o /dev/null -w '%{redirect_url}' "https://github.com/${repo}/releases/latest" 2>/dev/null) || loc=""
+    case "$loc" in
+      */releases/tag/*)
+        printf '%s' "${loc##*/releases/tag/}" | sed 's/^v//'
+        return 0
+        ;;
+    esac
+  fi
+  _upd_fetch_release_tag_api "https://api.github.com/repos/${repo}/releases/latest"
+}
+
+# Новейший релиз включая pre-release (API releases?per_page=1).
+# Нужен для dpi-detector: все теги — prerelease, /releases/latest пустой.
+upd_release_tag_any() {   # $1 = owner/repo
+  _upd_fetch_release_tag_api "https://api.github.com/repos/$1/releases?per_page=1"
 }
 
 # Версии с сервера в кэш (работает в фоне). Проверяются только установленные

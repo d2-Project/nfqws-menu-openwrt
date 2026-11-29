@@ -125,14 +125,14 @@
 3. Выбранный `.conf` → `/etc/nfqws2/nfqws2.conf`, поправить `ISP_INTERFACE`.
 4. `/etc/init.d/nfqws2-keenetic restart`
 
-Вариант для Keenetic / Entware — скрипт проверки из `strategies/verification/`:
+Вариант с использованием скрипта проверки из `strategies/verification/`:
 
 ```sh
-sh strategies/verification/check-on-device.sh /opt/etc/nfqws2/nfqws2.conf --dry-run
-sh strategies/verification/check-on-device.sh /opt/etc/nfqws2/nfqws2.conf --intercept=0
+sh strategies/verification/check-on-device.sh /etc/nfqws2/nfqws2.conf --dry-run
+sh strategies/verification/check-on-device.sh /etc/nfqws2/nfqws2.conf --intercept=0
 ```
 
-При необходимости: `NFQWS2_BIN=/opt/sbin/nfqws2`. Порядок аргументов в проверке: BASE, CUSTOM, UDP, QUIC + EXTRA, HTTP(S) + EXTRA.
+При необходимости: `NFQWS2_BIN=/usr/bin/nfqws2` (для Entware — `/opt/etc/nfqws2/nfqws2.conf` и `/opt/sbin/nfqws2`). Порядок аргументов в проверке: `BASE`, `[CUSTOM --new]`, `UDP`, `QUIC + EXTRA`, `HTTP(S) + EXTRA` (и при непустом `NFQWS_ARGS_IPSET` — дополнительные `QUIC/HTTP(S) + IPSET`).
 
 ## Таблица соответствий winws1 → nfqws2
 
@@ -180,9 +180,9 @@ sh strategies/verification/check-on-device.sh /opt/etc/nfqws2/nfqws2.conf --inte
 
 ## Проверки комплекта
 
-- 22 стандартных `.conf` проходили `sh -n` и разбор аргументов по структуре службы.
-- Ссылки на lists/blobs в конфигах согласованы с файлами репозитория; исходные blobs побайтово из бандла.
-- Четыре Lua-файла собирались под LuaJIT 2.1; нативный `--dry-run` на конкретном Netcraze/сети автором комплекта не гарантировался.
+- Все **69** `.conf` из `strategies/nfqws2/` проходят `sh -n`, раскрытие переменных в POSIX `sh` и согласование ссылок на `blobs/` / `lists/` / `lua/`.
+- Ссылки на `lists` / `blobs` в конфигах согласованы с файлами репозитория; исходные `.bin` сверены через [`strategies/blobs/SHA256SUMS`](../blobs/SHA256SUMS).
+- Набор из 5 Lua-модулей (`zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua`, `zapret-custom.lua`, `flowseal-compat.lua`) хранится в `strategies/lua/`.
 - Результаты: `strategies/verification/results.json`, карта профилей: `profile-map.json`.
 
 Источники: Flowseal 1.10.4; [bol-van/zapret2 v1.0.7](https://github.com/bol-van/zapret2/releases/tag/v1.0.7); структура переменных службы — [nfqws-keenetic common init](https://github.com/nfqws/nfqws-keenetic/blob/master/etc/init.d/common).

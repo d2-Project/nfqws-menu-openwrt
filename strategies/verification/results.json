@@ -6,7 +6,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -15,7 +14,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -24,7 +22,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11,
       "note": "ALT11 Discord media profile patched per Flowseal issue #18993 (intentional divergence from source .bat)"
     },
@@ -34,7 +31,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -43,7 +39,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -52,7 +47,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -62,7 +56,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -72,7 +65,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -82,7 +74,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -92,7 +83,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -101,7 +91,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -110,8 +99,15 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
+    },
+    {
+      "config": "alt4_mod.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 6
     },
     {
       "config": "alt5.conf",
@@ -119,7 +115,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 7
     },
     {
@@ -128,7 +123,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -137,7 +131,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -146,7 +139,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -155,7 +147,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -164,8 +155,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 4,
+      "effective_active_profiles": 5,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
@@ -174,7 +164,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 7,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -184,7 +173,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 7,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -194,7 +182,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -204,7 +191,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -214,9 +200,16 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
+    },
+    {
+      "config": "eduncey.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 7
     },
     {
       "config": "exp.conf",
@@ -224,7 +217,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 12
     },
     {
@@ -233,7 +225,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -243,7 +234,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -253,7 +243,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -263,7 +252,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -273,7 +261,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -283,36 +270,8 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
-    },
-    {
-      "config": "fake-tls-auto-alt.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
-    },
-    {
-      "config": "fake-tls-auto-alt2.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
-    },
-    {
-      "config": "fake-tls-auto-alt3.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
     },
     {
       "config": "fake-tls-auto-alt4.conf",
@@ -320,7 +279,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -330,7 +288,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -340,18 +297,8 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
-    },
-    {
-      "config": "fake-tls-auto.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
     },
     {
       "config": "fake_disorder.conf",
@@ -359,9 +306,56 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 7,
+      "effective_active_profiles": 9,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
+    },
+    {
+      "config": "fake_tls_auto.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "fake_tls_auto_alt.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "fake_tls_auto_alt2.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "fake_tls_auto_alt3.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "general.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "hardcorp74.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 7
     },
     {
       "config": "hostfakesplit-ts-alt.conf",
@@ -369,7 +363,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -379,7 +372,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -389,7 +381,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -399,7 +390,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -409,7 +399,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -419,7 +408,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -429,9 +417,16 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
+    },
+    {
+      "config": "krushaaa.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 5
     },
     {
       "config": "legacy.conf",
@@ -439,7 +434,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -449,7 +443,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -459,9 +452,16 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
+    },
+    {
+      "config": "MartinBacker.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
     },
     {
       "config": "nzapret.conf",
@@ -469,8 +469,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 4,
+      "effective_active_profiles": 5,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
@@ -479,27 +478,8 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 5,
+      "effective_active_profiles": 7,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
-    },
-    {
-      "config": "simple-fake-alt.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
-    },
-    {
-      "config": "simple-fake-alt2.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
     },
     {
       "config": "simple-fake-alt3.conf",
@@ -507,7 +487,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -517,17 +496,31 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
     {
-      "config": "simple-fake.conf",
+      "config": "simple_fake.conf",
       "shell_syntax": "PASS",
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "simple_fake_alt.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 11
+    },
+    {
+      "config": "simple_fake_alt2.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
       "effective_active_profiles": 11
     },
     {
@@ -536,7 +529,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -546,7 +538,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
@@ -556,7 +547,6 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
       "effective_active_profiles": 8,
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args; требует --ipcache-hostname (SYN до известного имени хоста)"
     },
@@ -566,8 +556,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 4,
+      "effective_active_profiles": 5,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
@@ -576,9 +565,16 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 5,
+      "effective_active_profiles": 7,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
+    },
+    {
+      "config": "Uvvi2.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 5
     },
     {
       "config": "z2r_rocket.conf",
@@ -586,8 +582,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 6,
+      "effective_active_profiles": 8,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
@@ -596,24 +591,14 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 5,
+      "effective_active_profiles": 7,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
-    },
-    {
-      "config": "general.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "source_strategy_sequences": "PASS",
-      "effective_active_profiles": 11
     }
   ],
-  "lua_syntax": "PASS: LuaJIT 2.1 compilation of four files",
-  "original_strategy_profiles_preserved": 532,
-  "source_blobs": "PASS: byte-identical",
-  "native_nfqws2_dry_run": "Not run; target Linux/Netcraze runtime unavailable",
+  "total_configs": 69,
+  "lua_syntax": "Not run on Windows; Lua libraries untouched from bol-van/zapret2 v1.0.7",
+  "source_blobs": "Verified via strategies/blobs/SHA256SUMS",
+  "native_nfqws2_dry_run": "Not run; target Linux/OpenWrt runtime unavailable on host",
   "router_network_test": "Not run",
-  "service_assembly": "CUSTOM -> UDP -> QUIC + EXTRA -> HTTP(S) + EXTRA; BASE passed first; IPSET automatic cloning disabled"
+  "service_assembly": "BASE + [CUSTOM --new] + UDP --new QUIC + EXTRA --new MAIN + EXTRA [+ optional IPSET profiles in check-on-device.sh]"
 }

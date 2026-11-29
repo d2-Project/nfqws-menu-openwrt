@@ -8,12 +8,17 @@ if [ "$mode" != --dry-run ] && [ "$mode" != --intercept=0 ]; then
 fi
 . "$config"
 set -f
-if [ -n "$NFQWS_ARGS_IPSET" ]; then
-    echo "This checker expects the explicit IP profiles of this package" >&2
-    exit 2
+set -- "$mode" --qnum="$NFQUEUE_NUM" --user="$USER" $NFQWS_BASE_ARGS
+if [ -n "${NFQWS_ARGS_CUSTOM:-}" ]; then
+    set -- "$@" $NFQWS_ARGS_CUSTOM --new
 fi
-exec "${NFQWS2_BIN:-nfqws2}" "$mode" --qnum="$NFQUEUE_NUM" --user="$USER" \
-    $NFQWS_BASE_ARGS $NFQWS_ARGS_CUSTOM --new \
+set -- "$@" \
     $NFQWS_ARGS_UDP --new \
-    $NFQWS_ARGS_QUIC $NFQWS_EXTRA_ARGS --new \
-    $NFQWS_ARGS $NFQWS_EXTRA_ARGS
+    $NFQWS_ARGS_QUIC ${NFQWS_EXTRA_ARGS:-} --new \
+    $NFQWS_ARGS ${NFQWS_EXTRA_ARGS:-}
+if [ -n "${NFQWS_ARGS_IPSET:-}" ]; then
+    set -- "$@" \
+        --new $NFQWS_ARGS_QUIC $NFQWS_ARGS_IPSET \
+        --new $NFQWS_ARGS $NFQWS_ARGS_IPSET
+fi
+exec "${NFQWS2_BIN:-nfqws2}" "$@"

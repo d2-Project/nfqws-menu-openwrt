@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.6**)
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.7**)
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
 - Контрольные суммы: [`SHA256SUMS`](SHA256SUMS), [`strategies/blobs/SHA256SUMS`](strategies/blobs/SHA256SUMS)
@@ -376,6 +376,22 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.2.7
+
+- **Фиксы стратегий, блобов и правил трафика (`strategies/`)**:
+  - Исправлен разбор `MartinBacker.conf`: убраны комментарии `# ...` внутри двойных кавычек, добавлен `blob=0x00000000` для `NFQWS_ARGS_UDP`, добавлены исключения `user.list` / `exclude.list` / `ipset_exclude.list` в `ARGS_BLOCK16` и IP-профили `CUSTOM`.
+  - Исправлен `eduncey.conf`: добавлен fooling (`tcp_ts=-600000:badsum:tcp_ts_up`) на TCP `strategy=4` и `blob=quic_vk` для `NFQWS_ARGS_UDP`; в `alt4_mod.conf` объявлен `--blob=game_udp`; в `krushaaa.conf` удалены мёртвые комментарии.
+  - Закрыты перехваты `NFQWS_ARGS_CUSTOM` до основной стратегии: добавлены `--hostlist-exclude` / `--ipset-exclude` в `circular.conf`, `circular1.conf`, `fake_disorder.conf` (+ `stun` payload в `NFQWS_ARGS_UDP`) и `universal_v13.conf`.
+  - Перенесён апстрим-апдейт `hardcorp74` (`2a73cfb` / `7177dc1`) под OpenWrt-пути: обновлён `hardcorp74.conf`, объединён `ipset_as.list` (удалены 11 дробных `ipset_as_*.list`), добавлен `project-athens.com` в `user_extra.list` / `user-extra.list`.
+- **Исправления и дедупликация в `nfqws-menu.sh`**:
+  - Исправлен аварийный выход под `set -e` в `_arch_from_opkg_conf()` / `detect_arch()` при пустом конфиге `opkg`.
+  - Добавлен fallback через `_http_get_stdout` в `upd_release_tag()` / `upd_release_tag_any()` через общий хелпер `_upd_fetch_release_tag_api()` (работает на OpenWrt без `curl`).
+  - Устранены утечки переменных (`cand`, `url4` в `install_package_direct()`), добавлен `local ext` (`ipk`/`apk`) и уникальные имена `/tmp/nfqws-telemt-*-$$.${ext}` в `install_luci_telemt()`, атомарная запись кэша в `list_repo_blobs()` и замена `sed -i` на общий `_sed_inplace_atomic()`.
+  - Дедуплицированы `_http_get_file_impl()`, `_list_alt_name()` и прямые вызовы `_stop_nfqws_hard`.
+- **Чистка артефактов и актуализация верификации**:
+  - Удалены устаревший `CHANGELOG.md` и 4 неиспользуемых списка (`general.list`, `ipset_c.list`, `ipset_cloudflare.list`, `ipset_roblox.list`).
+  - Доработаны `strategies/verification/check-on-device.sh` (поддержка `NFQWS_ARGS_IPSET` и пустого `NFQWS_ARGS_CUSTOM`) и `.github/workflows/fix-strategy.yml` (OpenWrt-пути и обновление `SHA256SUMS`); пересобраны `profile-map.json`, `results.json` (все 69 стратегий) и `SHA256SUMS`.
 
 ### 0.2.6
 

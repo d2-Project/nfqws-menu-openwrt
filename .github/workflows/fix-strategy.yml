@@ -3,6 +3,8 @@
 #   2. Переименовывает blob-ссылки (по SHA256 совпадению):
 #        ACTIVE_DISCORD_UDP.bin → quic_initial_steamcommunity_com.bin
 #        ACTIVE_GAME_UDP.bin    → quic_initial_4pda_to.bin
+#   3. Нормализует оставшиеся Entware-пути /opt/etc/nfqws* и /opt/var/log/ под OpenWrt.
+#   4. При наличии правок пересобирает SHA256SUMS в том же коммите.
 #
 # Триггеры: push в strategies/, ручной запуск.
 # Коммит только если что-то реально изменилось.
@@ -62,6 +64,16 @@ jobs:
               touched=1
             fi
 
+            # 3) Пути Keenetic/Entware → OpenWrt
+            if grep -qE '/opt/(etc/nfqws2?|var/log)/' "$f" 2>/dev/null; then
+              sed -i \
+                -e 's|/opt/etc/nfqws2/|/etc/nfqws2/|g' \
+                -e 's|/opt/etc/nfqws/|/etc/nfqws/|g' \
+                -e 's|/opt/var/log/|/var/log/|g' \
+                "$f"
+              touched=1
+            fi
+
             if [ "$touched" -eq 1 ] && ! git diff --quiet -- "$f"; then
               echo "fixed: $f"
               changed=1
@@ -69,6 +81,15 @@ jobs:
           done
 
           if [ "$changed" -eq 1 ]; then
+            find . -type f \
+              ! -path './.git/*' \
+              ! -name 'SHA256SUMS' \
+              ! -path './strategies/blobs/SHA256SUMS' \
+              -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sed 's|^\([0-9a-f]*\)  \./|\1  |' \
+            > SHA256SUMS
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -82,6 +103,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add strategies/
-          git commit -m "fix: strategies — backslashes + ACTIVE_* blobs [skip ci]"
+          git add strategies/ SHA256SUMS
+          git commit -m "fix: strategies — backslashes + OpenWrt paths + SHA256SUMS [skip ci]"
           git push
