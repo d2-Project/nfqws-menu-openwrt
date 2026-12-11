@@ -12,7 +12,8 @@
 
 - `ISP_INTERFACE="eth3"`, `IPV6_ENABLED=0` (в кастомных и android-портах встречается `IPV6_ENABLED=1`), `POLICY_NAME="nfqws"`, `POLICY_EXCLUDE=0` (поправьте интерфейс под свой роутер).
 - `NFQUEUE_NUM=300`, `USER=nobody`, `CONFIG_VERSION=1`.
-- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_AUTO"`.
+- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_AUTO"` (общий профиль работает по `user.list` и автохостлисту `auto.list`) — так во всех Flowseal-пресетах. В android-портах и части legacy-конфигов остаётся `"$MODE_LIST"`.
+- `MODE_AUTO` **не должен** содержать `$MODE_ALL`, если `MODE_LIST` уже несёт `--hostlist-exclude` / `--ipset-exclude`: флаг дублируется, и nfqws2 отказывается запускаться (апстрим, issue #42). В конфигах без exclude в `MODE_LIST` — `$MODE_ALL` в `MODE_AUTO` допустим.
 - TCP/UDP-порты из образца, включая **853** (DNS).
 - Три DNS-профиля в `NFQWS_ARGS_CUSTOM` (домены / IP / методы).
 - Lua: `zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua` из `strategies/lua/` (официальные библиотеки bol-van/zapret2 v1.0.7, Lua API 6). Для `altorder=1` нужен также `flowseal-compat.lua`.
