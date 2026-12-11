@@ -8,7 +8,8 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.7**)
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.2.7**) — ядро меню
+- Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
 - Контрольные суммы: [`SHA256SUMS`](SHA256SUMS), [`strategies/blobs/SHA256SUMS`](strategies/blobs/SHA256SUMS)
@@ -73,6 +74,37 @@ wget -O /usr/bin/nfqws-menu.sh https://ghproxy.net/https://raw.githubusercontent
 ```bash
 menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
 ```
+
+---
+
+## Модули меню (`modules/`)
+
+`nfqws-menu.sh` — только ядро (~100 КБ): UI, HTTP-слой с зеркалами и туннелями, определение архитектуры, `pkg`/`opkg`, `show_installed`, автообновление и диспетчер пунктов. Всё, что нужно не сразу, лежит в `modules/*.sh` и подгружается при первом заходе в пункт:
+
+| Модуль | Пункт меню | КБ |
+| --- | --- | --- |
+| `install.sh` | 1 — установка nfqws / nfqws2 / web | ~21 |
+| `strategy.sh` | 2 — выбор стратегии | ~30 |
+| `lists.sh` | 3, 4, 5 — ipset, rkn.list, dot/doh | ~26 |
+| `blobs.sh` | 6 — fake blobs | ~9 |
+| `hosts.sh` | 7 — hosts | ~9 |
+| `dns.sh` | 8 — DNS-профили | ~24 |
+| `dpi-detector.sh` | 10 | ~3 |
+| `awg.sh` | 11 — AmneziaWG | ~7 |
+| `magitrickle.sh` | 12 | ~3 |
+| `telemt.sh` | 13 — MTProxy | ~11 |
+| `tgws.sh` | 14 — TG WS Proxy Rust | ~31 |
+| `service.sh` | S / U / 88 — UPX, зеркала, opkg, удаление | ~20 |
+
+Как это работает:
+
+- Кэш — `/etc/nfqws-menu/modules/`, переживает перезагрузку.
+- Метка кэша `MODULES_BUILD` вшита в ядро и меняется при любом изменении модулей: старый кэш сам сбрасывается.
+- Хэши модулей тоже вшиты в ядро (`MODULES_SUMS`), поэтому ядро и модули всегда из одного коммита, а обрезанный при скачивании файл отбрасывается.
+- Зависимости (`strategy` → `install`, `lists` → `strategy`, `dns` → `lists` и т.п.) подтягиваются автоматически.
+- Нет сети и пустой кэш — пункт сообщает об ошибке и возвращает в меню; остальное меню работает.
+
+Сборка модулей из монолитного файла делается скриптом `.workbuddy-ai/tools/split_menu.py` (в репозиторий не входит, файлы в `modules/` уже готовые).
 
 ---
 
