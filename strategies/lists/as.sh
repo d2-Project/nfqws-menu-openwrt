@@ -5,9 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONF_FILE="${SCRIPT_DIR}/as.conf"
 LISTS_DIR="/etc/nfqws2/lists"
 [ -d /opt/etc/nfqws2/lists ] && LISTS_DIR="/opt/etc/nfqws2/lists"
-DOWNLOAD_URL="https://sw.ext.io/asw/%s?v4"
-#DOWNLOAD_URL="https://asn.web2core.workers.dev/%s?v4"
+#DOWNLOAD_URL="https://sw.ext.io/asw/%s?v4"
+DOWNLOAD_URL="https://asn.web2core.workers.dev/%s?v4"
 DOWNLOAD_URL_Z2K="https://raw.githubusercontent.com/necronicle/z2k/refs/heads/z2k-enhanced/files/lists/tcp16_nets.txt"
+DOWNLOAD_URL_FLOWSEAL="https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt"
 
 SUB_IDX="/tmp/sub_as_index.$$.tmp"
 PROV_IDX="/tmp/prov_index.$$.tmp"
@@ -338,6 +339,28 @@ run_download_z2k() {
     read -r _
 }
 
+run_download_flowseal() {
+    draw_header
+    mkdir -p "$LISTS_DIR"
+    output_file="${LISTS_DIR}/ipset_as.list"
+
+    echo " Download from Flowseal..."
+    echo " ------------------------------------------------"
+
+    $FETCHER "$DOWNLOAD_URL_FLOWSEAL" | sort -u > "$output_file"
+
+    if [ -s "$output_file" ]; then
+        ip_count=$(wc -l < "$output_file")
+        echo "$GREEN"" [✓] Done! Full file: $(basename "$output_file") ($ip_count cidr)""$NC"
+    else
+        echo "$RED"" [X] Error: Downloaded file is empty!""$NC"
+    fi
+
+    echo " ------------------------------------------------"
+    printf " Press Enter for Menu..."
+    read -r _
+}
+
 # Download all as
 run_download_all_as() {
     local output_file temp_file new_file all_as_list as ip_count _
@@ -444,10 +467,11 @@ while true; do
     mask_lbl="OFF (exact CIDR)"
     [ "$USE_MASK16" = "1" ] && mask_lbl="ON (/16 widen)"
     echo " 1) Download all AS Z2K ipset_as.list"
-    echo " 2) Download all AS ipset_as.list"
-    echo " 3) Download ipset_as_<provider>.list"
-    echo " 4) Select AS"
-    echo " 5) Toggle /16 aggregation [$mask_lbl]"
+    echo " 2) Download all AS FLOWSEAL ipset_as.list"
+    echo " 3) Download all AS ipset_as.list"
+    echo " 4) Download ipset_as_<provider>.list"
+    echo " 5) Select AS"
+    echo " 6) Toggle /16 aggregation [$mask_lbl]"
     echo " 0) Exit"
     echo ""
     printf " Enter: "
@@ -455,10 +479,11 @@ while true; do
 
     case "$main_choice" in
         1) run_download_z2k ;;
-        2) run_download_all_as ;;
-        3) run_download_providers ;;
-        4) menu_providers ;;
-        5) [ "$USE_MASK16" = "1" ] && USE_MASK16=0 || USE_MASK16=1 ;;
+        2) run_download_flowseal ;;
+        3) run_download_all_as ;;
+        4) run_download_providers ;;
+        5) menu_providers ;;
+        6) [ "$USE_MASK16" = "1" ] && USE_MASK16=0 || USE_MASK16=1 ;;
         0) clear; exit 0 ;;
     esac
 done

@@ -12,7 +12,7 @@
 
 - `ISP_INTERFACE="eth3"`, `IPV6_ENABLED=0` (в кастомных и android-портах встречается `IPV6_ENABLED=1`), `POLICY_NAME="nfqws"`, `POLICY_EXCLUDE=0` (поправьте интерфейс под свой роутер).
 - `NFQUEUE_NUM=300`, `USER=nobody`, `CONFIG_VERSION=1`.
-- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_LIST"`.
+- По умолчанию `NFQWS_EXTRA_ARGS="$MODE_AUTO"`.
 - TCP/UDP-порты из образца, включая **853** (DNS).
 - Три DNS-профиля в `NFQWS_ARGS_CUSTOM` (домены / IP / методы).
 - Lua: `zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua` из `strategies/lua/` (официальные библиотеки bol-van/zapret2 v1.0.7, Lua API 6). Для `altorder=1` нужен также `flowseal-compat.lua`.
