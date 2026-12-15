@@ -42,31 +42,31 @@ SSH на роутер (логин `root`).
 
 ```bash
 opkg update && opkg install curl wget-ssl
-wget -O /usr/bin/nfqws-menu.sh https://cdn.jsdelivr.net/gh/Dea1hwa1cher/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
+wget -O /usr/bin/nfqws-menu.sh https://cdn.jsdelivr.net/gh/d2-Project/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
 или curl:
 
 ```bash
-curl -fsSL -o /usr/bin/nfqws-menu.sh https://cdn.jsdelivr.net/gh/Dea1hwa1cher/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
+curl -fsSL -o /usr/bin/nfqws-menu.sh https://cdn.jsdelivr.net/gh/d2-Project/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
 Запасное зеркало (Fastly):
 
 ```bash
-wget -O /usr/bin/nfqws-menu.sh https://fastly.jsdelivr.net/gh/Dea1hwa1cher/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
+wget -O /usr/bin/nfqws-menu.sh https://fastly.jsdelivr.net/gh/d2-Project/nfqws-menu-openwrt@main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
 ### Установка с GitHub raw (если не режется)
 
 ```bash
-wget -O /usr/bin/nfqws-menu.sh https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
+wget -O /usr/bin/nfqws-menu.sh https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
 или ghproxy:
 
 ```bash
-wget -O /usr/bin/nfqws-menu.sh https://ghproxy.net/https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
+wget -O /usr/bin/nfqws-menu.sh https://ghproxy.net/https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main/nfqws-menu.sh && chmod +x /usr/bin/nfqws-menu.sh && sh /usr/bin/nfqws-menu.sh
 ```
 
 На OpenWrt 25.x+ с `apk` вместо `opkg install` используется `apk add curl ca-certificates` (пакет `wget-ssl` относится к `opkg`/Entware). После первого запуска создаётся symlink для быстрого старта:

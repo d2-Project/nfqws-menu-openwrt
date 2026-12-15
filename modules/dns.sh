@@ -987,8 +987,8 @@ menu_dot_doh() {
 
   echo
   info "Стратегии: dns_filter_nfqws1 / dns_filter_nfqws2"
-  info "  https://github.com/Dea1hwa1cher/nfqws-menu-openwrt/blob/main/strategies/dns_filter_nfqws1"
-  info "  https://github.com/Dea1hwa1cher/nfqws-menu-openwrt/blob/main/strategies/dns_filter_nfqws2"
+  info "  https://github.com/d2-Project/nfqws-menu-openwrt/blob/main/strategies/dns_filter_nfqws1"
+  info "  https://github.com/d2-Project/nfqws-menu-openwrt/blob/main/strategies/dns_filter_nfqws2"
   echo
 
   pick_nfqws_ver 1 || { info "Отменено."; return 0; }

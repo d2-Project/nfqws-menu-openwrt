@@ -1,7 +1,7 @@
 #!/bin/sh
 # nfqws-menu.sh — интерактивное меню установки/управления
 # nfqws-keenetic / nfqws2-keenetic / nfqws-keenetic-web для OpenWrt
-# Форк: https://github.com/Dea1hwa1cher/nfqws-menu-openwrt (адаптация nfqws-menu под OpenWrt)
+# Форк: https://github.com/d2-Project/nfqws-menu-openwrt (адаптация nfqws-menu под OpenWrt)
 # Апстрим: https://github.com/rndnaame/nfqws-menu
 #
 # Версионирование (MAJOR.MINOR.PATCH):
@@ -14,8 +14,8 @@ trap '' USR1 2>/dev/null || true
 
 SCRIPT_VERSION="0.3.1"
 
-RAW_BASE="https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main"
-STRATEGIES_API="https://api.github.com/repos/Dea1hwa1cher/nfqws-menu-openwrt/contents/strategies"
+RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
+STRATEGIES_API="https://api.github.com/repos/d2-Project/nfqws-menu-openwrt/contents/strategies"
 
 # Туннели для fallback-скачивания, если основной канал недоступен (DPI и т.п.)
 # Порядок = приоритет. opkgtun0 / opgktun0 — резервные туннельные интерфейсы.
@@ -1008,13 +1008,13 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="2c5c4df1a191ccfc"
+MODULES_BUILD="6b51ec04db7e7473"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
 awg fc955171b0ccf6a84a5b1603215de354b77ccffb9e0d9aba10d91c2b9df85eb2
 blobs 9aa6e26c73671d9db0f8b2accb7a92c2322eed92b0f71680149b4de4b2c12b5b
-dns 4b99fbc6752d7127d6bf17b6aeb74a20d47acf5220b15512f186d1d6a79212cc
+dns fca6691dc757afdc11f6b1be71fd1d8dc62c178fdb06ce2debc97621e83fea22
 dpi-detector 86ad91ec5a643c7d97c2d0391c898ac2a422ed596cdba646f5cc06327d176f2f
 hosts 41b9c9f17405b5e4c94af0d36bc9e5e134000b09562be6cf27f0fba9f6fe8fa1
 install bc2823acd6981ee244bfbd5fccbea3f135bc880e3f5e2ca4a2be370274abcf3a
