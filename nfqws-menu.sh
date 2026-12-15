@@ -12,7 +12,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.3.1"
+SCRIPT_VERSION="0.3.2"
 
 RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
 STRATEGIES_API="https://api.github.com/repos/d2-Project/nfqws-menu-openwrt/contents/strategies"
