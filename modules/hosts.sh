@@ -5,6 +5,9 @@
 # Зависимости: нет
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/hosts.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
+HOSTS_MARK_BEGIN="# >>> nfqws-menu hosts >>>"
+HOSTS_MARK_END="# <<< nfqws-menu hosts <<<"
+
 # Файл без управляемого блока nfqws-menu
 hosts_strip_block() {
   awk -v B="$HOSTS_MARK_BEGIN" -v E="$HOSTS_MARK_END" \
@@ -46,13 +49,14 @@ host_entries_delete_all() {
 # Применить записи; $1 = файл пар «IP<TAB>DOMAIN»
 host_entries_apply() {
   [ -f /etc/hosts ] || : > /etc/hosts
-  local block="/tmp/nfqws-hosts-block-$$.tmp" merged="/tmp/nfqws-hosts-merge-$$.txt" n_dom
-  hosts_existing_pairs > "$merged"
-  cat "$1" >> "$merged"
+  local block="/tmp/nfqws-hosts-block-$$.tmp" base_tmp="/tmp/nfqws-hosts-base-$$.tmp" n_dom
   {
     printf '%s\n' "$HOSTS_MARK_BEGIN"
-    # сохраняем уникальные пары IP DOMAIN в исходном порядке
-    awk -F '\t' '
+    # Объединяем существующий блок и новые пары за 1 awk, считаем уникальные записи
+    {
+      hosts_existing_pairs
+      cat "$1"
+    } | awk -F '\t' -v cntf="${block}.cnt" '
       NF >= 2 && $1 != "" && $2 != "" {
         pair = $1 "\t" $2
         if (!seen[pair]++) {
@@ -64,20 +68,21 @@ host_entries_apply() {
           split(order[i], p, "\t")
           print p[1] " " p[2]
         }
+        print (n + 0) > cntf
+        close(cntf)
       }
-    ' "$merged" > "${block}.body"
-    cat "${block}.body"
+    '
     printf '%s\n' "$HOSTS_MARK_END"
   } > "$block"
-  n_dom=$(wc -l < "${block}.body" 2>/dev/null | tr -d ' ')
-  hosts_strip_block /etc/hosts > "${block}.base"
+  IFS= read -r n_dom < "${block}.cnt" 2>/dev/null || n_dom=0
+  hosts_strip_block /etc/hosts > "$base_tmp"
   {
     # awk гарантирует завершающий \n перед маркером, если /etc/hosts не оканчивался LF
-    [ -s "${block}.base" ] && awk '{ print }' "${block}.base"
+    [ -s "$base_tmp" ] && awk '{ print }' "$base_tmp"
     cat "$block"
   } > /etc/hosts.nfqws.new && \
     mv -f /etc/hosts.nfqws.new /etc/hosts
-  rm -f /etc/hosts.nfqws.new "$block" "${block}.base" "${block}.body" "$merged"
+  rm -f /etc/hosts.nfqws.new "$block" "${block}.cnt" "$base_tmp"
   info "Записано: /etc/hosts (записей в блоке: ${n_dom:-0})."
   reload_dns_service
 }
@@ -186,82 +191,68 @@ EOF
   fi
 
   # Нормализуем выбор: запятые/пробелы → список номеров
-  local selected_all=0
-  choices=$(echo "$raw_choices" | tr ',;' '  ' | tr -s ' ')
+  local selected_all=0 sel_file="/tmp/nfqws-hosts-sel-$$.txt" nums=" " idx_s=1 sec
+  choices=$(printf '%s' "$raw_choices" | tr ',;' '  ')
 
   for c in $choices; do
     case "$c" in
       "$all_num"|all|все|ALL) selected_all=1; break ;;
+      ''|*[!0-9]*) continue ;;
     esac
+    [ "$c" -ge 1 ] 2>/dev/null && [ "$c" -le "$n_sec" ] 2>/dev/null && nums="${nums}${c} "
   done
 
-  # Список выбранных имён секций
-  local selected_secs=""
-  if [ "$selected_all" -eq 1 ]; then
-    selected_secs=$(cat "$sec_file")
-  else
-    for c in $choices; do
-      case "$c" in
-        *[!0-9]*) continue ;;
-      esac
-      [ "$c" -ge 1 ] 2>/dev/null && [ "$c" -le "$n_sec" ] 2>/dev/null || continue
-      name=$(sed -n "${c}p" "$sec_file")
-      [ -n "$name" ] && selected_secs="$selected_secs
-$name"
-    done
-  fi
-
-  selected_secs=$(printf '%s\n' "$selected_secs" | sed '/^$/d')
-  if [ -z "$selected_secs" ]; then
-    warn "Ничего не выбрано."
-    rm -f "$tmp" "$sec_file"
-    return 0
-  fi
-
-  local pairs="/tmp/nfqws-hosts-pairs-$$.txt"
-  : > "$pairs"
-
-  # Собираем IP\tDOMAIN: только IPv4, валидный домен
-  local sec
-  # имена секций могут содержать пробелы — читаем построчно, не через word splitting
+  : > "$sel_file"
   while IFS= read -r sec || [ -n "$sec" ]; do
     [ -z "$sec" ] && continue
-    info "Секция: #$sec"
-    awk -v sec="$sec" '
-      BEGIN { insec=0 }
-      /^#/ {
-        name = $0
-        sub(/^#+[ \t]*/, "", name)
-        gsub(/[ \t\r]+$/, "", name)
-        insec = (name == sec) ? 1 : 0
-        next
-      }
-      insec && NF >= 2 {
-        ip = $1
-        domain = $2
-        # отсекаем некорректные IP (IPv4 / IPv6)
-        if (ip !~ /^[0-9a-fA-F.:]+$/) next
-        # битые/пустые домены (objects..com, .com, my..org)
-        if (domain == "" || domain ~ /^\./ || domain ~ /\.\./ || domain !~ /\./) next
-        print ip "\t" domain
-      }
-    ' "$tmp" >> "$pairs"
-  done <<EOF
-$selected_secs
-EOF
+    if [ "$selected_all" -eq 1 ]; then
+      info "Секция: #$sec"
+      printf '%s\n' "$sec" >> "$sel_file"
+    else
+      case "$nums" in
+        *" ${idx_s} "*)
+          info "Секция: #$sec"
+          printf '%s\n' "$sec" >> "$sel_file"
+          ;;
+      esac
+    fi
+    idx_s=$((idx_s + 1))
+  done < "$sec_file"
 
-  if [ ! -s "$pairs" ]; then
-    warn "В выбранных секциях нет валидных записей IP DOMAIN."
-    rm -f "$tmp" "$sec_file" "$pairs"
+  if [ ! -s "$sel_file" ]; then
+    warn "Ничего не выбрано."
+    rm -f "$tmp" "$sec_file" "$sel_file"
     return 0
   fi
 
-  # Уникальные пары IP<TAB>DOMAIN
   local pairs_uniq="/tmp/nfqws-hosts-uniq-$$.txt"
-  awk -F '\t' '!seen[$1, $2]++' "$pairs" > "$pairs_uniq"
+  # 1 проход awk по всему файлу hosts для всех выбранных секций (с валидацией и дедупликацией)
+  awk '
+    FNR == NR { want[$0] = 1; next }
+    /^#/ {
+      name = $0
+      sub(/^#+[ \t]*/, "", name)
+      gsub(/[ \t\r]+$/, "", name)
+      insec = (name in want) ? 1 : 0
+      next
+    }
+    insec && NF >= 2 {
+      ip = $1
+      domain = $2
+      if (ip !~ /^[0-9a-fA-F.:]+$/) next
+      if (domain == "" || domain ~ /^\./ || domain ~ /\.\./ || domain !~ /\./) next
+      if (!seen[ip "\t" domain]++) print ip "\t" domain
+    }
+  ' "$sel_file" "$tmp" > "$pairs_uniq"
+
+  if [ ! -s "$pairs_uniq" ]; then
+    warn "В выбранных секциях нет валидных записей IP DOMAIN."
+    rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"
+    return 0
+  fi
 
   host_entries_apply "$pairs_uniq"
 
-  rm -f "$tmp" "$sec_file" "$pairs" "$pairs_uniq"
+  rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"
   info "Готово."
 }

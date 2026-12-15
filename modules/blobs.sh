@@ -2,7 +2,7 @@
 # modules/blobs.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
-# Зависимости: install strategy
+# Зависимости: strategy
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/blobs.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # map_file: name|basename
@@ -31,6 +31,7 @@ parse_fake_blobs() {
   }
   {
     line = $0
+    if (line ~ /^[[:space:]]*#/) next
 
     # Секции NFQWS_*ARGS*
     if (match(line, /^(NFQWS_BASE_ARGS|NFQWS_ARGS_QUIC|NFQWS_ARGS_UDP|NFQWS_ARGS_CUSTOM|NFQWS_EXTRA_ARGS|NFQWS_ARGS)=/)) {
@@ -139,26 +140,28 @@ menu_change_fake_blob() {
   echo
 
   ask "Какой из найденных fake:blob требуется заменить? (номер / Enter = отмена): "
-  read -r choice
+  read_menu choice || { info "Отменено."; _fb_cleanup; return 0; }
   case "$choice" in
     ''|0|q|Q|н|Н) info "Отменено."; _fb_cleanup; return 0 ;;
+    *[!0-9]*)
+      warn "Нужен номер."
+      _fb_cleanup
+      return 0
+      ;;
   esac
-  if ! echo "$choice" | grep -qE '^[0-9]+$'; then
-    warn "Нужен номер."
-    _fb_cleanup
-    return 0
-  fi
 
-  local sel_line sel_name sel_base sel_sec
-  sel_line=$(grep -E "^${choice}\|" "$list_file" | head -1)
-  if [ -z "$sel_line" ]; then
+  local _r_idx _r_sec _r_name _r_base sel_name="" sel_base="" sel_sec=""
+  while IFS='|' read -r _r_idx _r_sec _r_name _r_base; do
+    if [ "$_r_idx" = "$choice" ]; then
+      sel_sec="$_r_sec"; sel_name="$_r_name"; sel_base="$_r_base"
+      break
+    fi
+  done < "$list_file"
+  if [ -z "$sel_name" ]; then
     warn "Номер $choice не найден в списке."
     _fb_cleanup
     return 0
   fi
-  sel_sec=$(echo "$sel_line" | cut -d'|' -f2)
-  sel_name=$(echo "$sel_line" | cut -d'|' -f3)
-  sel_base=$(echo "$sel_line" | cut -d'|' -f4)
 
   info "Выбрано: [$choice] $sel_name ($sel_base) в $sel_sec"
 
@@ -172,7 +175,7 @@ menu_change_fake_blob() {
   if [ -d "$blobs_dir" ]; then
     for b in "$blobs_dir"/*.bin; do
       [ -f "$b" ] || continue
-      printf '%s\n' "$(basename "$b")"
+      printf '%s\n' "${b##*/}"
     done
   fi | sort -u > "/tmp/nfqws-local-blobs-$$"
 
@@ -202,18 +205,30 @@ menu_change_fake_blob() {
   fi
   echo
   ask "${LBL_YOUR_CHOICE} [0]: "
-  read -r bchoice
+  read_menu bchoice || { info "Отменено."; _fb_cleanup; return 0; }
   case "$bchoice" in
     ''|0|q|Q) info "Отменено."; _fb_cleanup; return 0 ;;
+    *[!0-9]*)
+      warn "Неверный номер."
+      _fb_cleanup
+      return 0
+      ;;
   esac
-  if ! echo "$bchoice" | grep -qE '^[0-9]+$' || [ "$bchoice" -lt 1 ] || [ "$bchoice" -gt "$max_cand" ]; then
+  if [ "$bchoice" -lt 1 ] || [ "$bchoice" -gt "$max_cand" ]; then
     warn "Неверный номер."
     _fb_cleanup
     return 0
   fi
 
-  local new_bin new_path
-  new_bin=$(sed -n "${bchoice}p" "$cand_file")
+  local new_bin="" new_path idx_c=1
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    if [ "$idx_c" -eq "$bchoice" ]; then
+      new_bin="$b"
+      break
+    fi
+    idx_c=$((idx_c + 1))
+  done < "$cand_file"
   new_path="${blobs_dir}/${new_bin}"
 
   if [ ! -f "$new_path" ]; then

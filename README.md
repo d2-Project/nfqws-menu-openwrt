@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.0**) — ядро меню
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.1**) — ядро меню
 - Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
@@ -408,6 +408,24 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.3.1
+
+- **Стратегии Flowseal 2.0.0 и синхронизация с апстримом (`strategies/`)**:
+  - Портированы обновлённые пресеты **Flowseal 2.0.0** для `nfqws2` (включая `alt14.conf` и `fake_tls_auto_alt4.conf`; прежние `kinlay0`-варианты вынесены в `k0-alt14.conf`, `k0-fake-tls-auto-alt4.conf` и `game-profiles/k0-*.args`), добавлены 4 блоба (`quic_initial_www_google_com_{2,3}.bin`, `tls_clienthello_www_google_com_{2,3}.bin`), Lua-модули (`quic-upgrade.lua`, `wssize-compensate.lua`, `wssize-retry.lua`) и документация [`strategies/nfqws2/README.md`](strategies/nfqws2/README.md).
+  - Перенесён апдейт [`rndnaame/nfqws-menu`](https://github.com/rndnaame/nfqws-menu): `strategies/lists/user.list` расширен до 249 доменов за счёт слияния с `user_extra.list` (удалён; `user-extra.list` сохранён для обратной совместимости), в `hardcorp74.conf` убрана ссылка на `user_extra.list`.
+  - Исправлены правила трафика и DPI: в `15` стратегиях `nfqws2` и `dns_filter_nfqws2` нерабочие числовые `pos=1` (отбрасываемые `delete_pos_1`) сдвинуты в `pos=2`; в `eduncey.conf` раскомментированы `MODE_ALL` и `MODE_AUTO`; в `13` стратегиях `nfqws2` порядок `MODE_ALL` → `MODE_LIST` → `MODE_AUTO` исправлен с добавлением `exclude.list` и `ipset_exclude.list` без дублей флагов (issue #42).
+  - В `hosts` IPv6-записи GitHub выделены в отдельную секцию `#githubusercontent IPv6`; в `ipset_exclude.list` добавлен завершающий перевод строки; в `strategies/lists/as.sh` добавлена валидация октетов/масок и агрегация для Z2K/Flowseal.
+- **Оптимизация, исправление багов и утечек (`nfqws-menu.sh`, `modules/`)**:
+  - Ускорены массовые операции: пакетная проверка SHA256 блобов и кэша `opkg`, однопроходные разборы в `awk` (`show_installed()`, `menu_strategy()`, `parse_fake_blobs()`, `ensure_single_instance()`, `as.sh`).
+  - Исправлена ошибка запуска п. 3 меню в свежей сессии (`IPSET_FLOWSEAL_URL` / `IPSET_NFQWS1_URL` / `IPSET_NFQWS2_URL` перенесены в `modules/lists.sh`), инициализирован `_LIST_CLEAN_COUNT=0` при `skip_download=1`, устранена гонка `UPD_REDRAW` перед паузой в `main_menu()`, переведена обработка EOF на `read_menu` / `_as_pause`.
+  - Приведены к единой маске автоочистки `upd_cleanup()` временные файлы `/tmp/nfqws-*.$$*` (`strategy.sh`, `dns.sh`, `service.sh`, `tgws.sh`), расширена очистка резервных копий в `remove_backups()`, добавлен пропуск `#`-комментариев в `parse_fake_blobs()`, поддержка `'` и однострочных `--ipset-exclude` в `inject_rkn_into_mode_list()`, очистка `::1#*` в `hdp_ensure()`, удалены дубли и мёртвый код (`upd_legend`, `get_providers`).
+  - Обновлены workflow в `.github/workflows/` (`sha256sums.yml` с автообновлением `MODULES_SUMS`/`MODULES_BUILD`, `fix-strategy.yml` с `git pull --rebase`), пересобраны `profile-map.json`, `results.json` и контрольные суммы.
+
+### 0.3.0
+
+- **Модульная архитектура**: `nfqws-menu.sh` разделён на компактное ядро и 12 модулей по требованию (`modules/*.sh`) с локальным кэшем `/etc/nfqws-menu/modules`, верификацией `MODULES_SUMS` / `MODULES_BUILD` и ленивой загрузкой через `module_need()`.
+- **Порт апстрима и стабильность**: перенесён `http_client_probe()` (`curl --version` с fallback на `wget`), исключены дубли `$MODE_ALL` в `MODE_AUTO` форковых стратегий.
 
 ### 0.2.7
 

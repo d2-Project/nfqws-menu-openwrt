@@ -36,6 +36,35 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Sync MODULES_SUMS and MODULES_BUILD in nfqws-menu.sh
+        run: |
+          set -euo pipefail
+          sums=$(
+            for f in modules/*.sh; do
+              [ -f "$f" ] || continue
+              name="${f#modules/}"; name="${name%.sh}"
+              h=$(sha256sum "$f" | awk '{print $1}')
+              printf '%s %s\n' "$name" "$h"
+            done | LC_ALL=C sort
+          )
+          build=$(printf '%s\n' "$sums" | sha256sum | cut -c1-16)
+          SUMS="$sums" BUILD="$build" python3 - <<'PY'
+          import os, re
+          with open("nfqws-menu.sh", "r", encoding="utf-8") as fh:
+              text = fh.read()
+          sums = os.environ["SUMS"].rstrip("\n") + "\n"
+          build = os.environ["BUILD"]
+          text2, n1 = re.subn(r'^MODULES_BUILD="[^"]*"', f'MODULES_BUILD="{build}"', text, count=1, flags=re.M)
+          text2, n2 = re.subn(r'^MODULES_SUMS="\n[\s\S]*?\n"', f'MODULES_SUMS="\n{sums}"', text2, count=1, flags=re.M)
+          assert n1 == 1 and n2 == 1, f"Missing markers: {n1}, {n2}"
+          if text2 != text:
+              with open("nfqws-menu.sh", "w", encoding="utf-8", newline="\n") as fh:
+                  fh.write(text2)
+              print(f"Updated MODULES_BUILD={build}")
+          else:
+              print("MODULES_SUMS already in sync")
+          PY
+
       - name: Generate SHA256SUMS (repo root)
         run: |
           set -euo pipefail
@@ -73,7 +102,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add SHA256SUMS strategies/blobs/SHA256SUMS
+          git add nfqws-menu.sh SHA256SUMS strategies/blobs/SHA256SUMS
 
           if git diff --cached --quiet; then
             echo "SHA256SUMS unchanged — nothing to commit"

@@ -81,7 +81,7 @@ menu_awg_openwrt() {
     echo "  [0] Назад"
     echo
     ask "Ваш выбор [0]: "
-    read -r choice
+    read_menu choice || return 0
     case "$choice" in
       1) install_awg_openwrt "-r" ;;
       2) install_awg_openwrt ;;
@@ -108,33 +108,6 @@ menu_awg_openwrt() {
     esac
   done
 }
-
-# ---------------------------------------------------------------------------
-# TG WS Proxy (Rust) — установка, подбор параметров и сквозная проверка
-# ---------------------------------------------------------------------------
-# В opkg этого пакета нет: это релизный бинарь с GitHub, и ставит его штатный
-# install.sh проекта — он же пишет config.conf и Entware-инициализацию под
-# rc.unslung. Меню добавляет то, чего у установщика быть не может: замер этой
-# сети, подбор параметров под неё и проверку, что выданная ссылка работает
-# целиком, а не «порт открыт».
-
-# Пути install.sh tg-ws-proxy-rs на OpenWrt
-TG_WS_PROXY_RS_BIN="/usr/bin/tg-ws-proxy-rs"
-TG_WS_PROXY_RS_INIT="/etc/init.d/tg-ws-proxy-rs"
-TG_WS_PROXY_RS_CONF_DIR="/etc/tg-ws-proxy-rs"
-TG_WS_PROXY_RS_LOG="/var/log/tg-ws-proxy-rs.log"
-TG_WS_PROXY_RS_CONF="$TG_WS_PROXY_RS_CONF_DIR/config.conf"
-TG_WS_PROXY_RS_SECRET="$TG_WS_PROXY_RS_CONF_DIR/secret.conf"
-TG_WS_PROXY_RS_REPO="valnesfjord/tg-ws-proxy-rs"
-TG_WS_PROXY_RS_DC_TARGETS="2:149.154.167.220,4:149.154.167.220"
-TG_WS_PROXY_RS_TOP_DOMAINS=4
-TG_WS_PROXY_RS_FRONTING_DOMAIN="sprinthost.ru"
-# Латентность последней пробы, результаты перебора вариантов и выбор
-# пользователя.  Результаты — строками «индекс|ms|вердикт|описание».
-TG_WS_PROXY_RS_LAST_MS=""
-TG_WS_PROXY_RS_RESULTS=""
-TG_WS_PROXY_RS_PICK=""
-TG_WS_PROXY_RS_BEST_IDX=""
 
 remove_awg_openwrt() {
   pkg_remove luci-i18n-amneziawg-ru luci-proto-amneziawg luci-app-amneziawg amneziawg-tools kmod-amneziawg 2>/dev/null || true

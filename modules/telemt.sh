@@ -5,6 +5,15 @@
 # Зависимости: нет
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/telemt.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
+# ---------------------------------------------------------------------------
+# 13. luci-app-telemt — LuCI Web UI + core daemon (Medvedolog/luci-app-telemt)
+# ---------------------------------------------------------------------------
+LUCI_TELEMT_REPO="Medvedolog/luci-app-telemt"
+LUCI_TELEMT_VER="3.5.8"
+TELEMT_OWRT_REPO="Medvedolog/telemt_owrt"
+TELEMT_OWRT_TAG="3.5.8-2"
+TELEMT_OWRT_VER="3.5.8-r2"
+
 _telemt_detect_core_arch() {
   [ -z "$ARCH" ] && detect_arch
   local raw="${DISTRIB_ARCH_VAL:-$ARCH_RAW}"
@@ -242,7 +251,7 @@ menu_telemt() {
     echo "  0. ${LBL_BACK_ITEM:-Назад}"
     echo
     ask "${LBL_YOUR_CHOICE:-Ваш выбор} [0]: "
-    read -r choice
+    read_menu choice || return 0
 
     case "$choice" in
       0|"") return 0 ;;

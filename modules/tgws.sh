@@ -5,23 +5,29 @@
 # Зависимости: нет
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/tgws.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
-# config.conf — шелл-присваивания, читаем их sed-ом (так же делает инсталлер).
-tg_ws_proxy_rs_conf_get() {
-  sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*$/\1/p" "$TG_WS_PROXY_RS_CONF" 2>/dev/null | tr -d '\r' | head -1
-}
+# ---------------------------------------------------------------------------
+# TG WS Proxy (Rust) — константы, конфиг и выбор параметров
+# ---------------------------------------------------------------------------
+: "${TG_WS_PROXY_RS_BIN:=/usr/bin/tg-ws-proxy-rs}"
+: "${TG_WS_PROXY_RS_INIT:=/etc/init.d/tg-ws-proxy-rs}"
+TG_WS_PROXY_RS_CONF_DIR="/etc/tg-ws-proxy-rs"
+TG_WS_PROXY_RS_LOG="/var/log/tg-ws-proxy-rs.log"
+TG_WS_PROXY_RS_CONF="$TG_WS_PROXY_RS_CONF_DIR/config.conf"
+TG_WS_PROXY_RS_SECRET="$TG_WS_PROXY_RS_CONF_DIR/secret.conf"
+TG_WS_PROXY_RS_REPO="valnesfjord/tg-ws-proxy-rs"
+TG_WS_PROXY_RS_DC_TARGETS="2:149.154.167.220,4:149.154.167.220"
+TG_WS_PROXY_RS_TOP_DOMAINS=4
+TG_WS_PROXY_RS_FRONTING_DOMAIN="sprinthost.ru"
+TG_WS_PROXY_RS_LAST_MS=""
+TG_WS_PROXY_RS_RESULTS=""
+TG_WS_PROXY_RS_PICK=""
+TG_WS_PROXY_RS_BEST_IDX=""
 
-# Записать ключ, сохранив остальные строки и комментарии. awk, а не sed:
-# значение приходит из сети и может содержать /, & и кавычки.
+# config.conf — шелл-присваивания, читаем/пишем через общие _conf_get_kv / _conf_set_kv.
+tg_ws_proxy_rs_conf_get() { _conf_get_kv "$TG_WS_PROXY_RS_CONF" "$1"; }
+
 tg_ws_proxy_rs_conf_set() {
-  local key="$1" val="$2" tmp="$TG_WS_PROXY_RS_CONF.tmp.$$"
-  [ -f "$TG_WS_PROXY_RS_CONF" ] || return 1
-  awk -v k="$key" -v v="$val" '
-    $0 ~ "^" k "=" { print k "=\"" v "\""; seen = 1; next }
-    { print }
-    END { if (!seen) print k "=\"" v "\"" }
-  ' "$TG_WS_PROXY_RS_CONF" > "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 0600 "$tmp" 2>/dev/null || true
-  mv "$tmp" "$TG_WS_PROXY_RS_CONF"
+  _conf_set_kv "$TG_WS_PROXY_RS_CONF" "$1" "$2" "append" '"' "" 0600
 }
 
 # Бэкапы отключены для экономии flash: удаляем config.conf.bak.* и install-*
@@ -54,15 +60,65 @@ tg_ws_proxy_rs_supports_check_listener() {
   "$TG_WS_PROXY_RS_BIN" --help 2>&1 | grep -q -- '--check-listener'
 }
 
+# Однократный снимок всех слушающих TCP-портов (0A в /proc/net/tcp{,6} или netstat/ss).
+_tgws_listening_ports() {
+  local files=""
+  if [ -r /proc/net/tcp ] || [ -r /proc/net/tcp6 ]; then
+    [ -r /proc/net/tcp ] && files="/proc/net/tcp"
+    [ -r /proc/net/tcp6 ] && files="${files}${files:+ }/proc/net/tcp6"
+    # shellcheck disable=SC2086
+    awk '
+      function hex2dec(h,   i, d, c, v) {
+        h = toupper(h); v = 0
+        for (i = 1; i <= length(h); i++) {
+          c = substr(h, i, 1)
+          d = index("0123456789ABCDEF", c) - 1
+          if (d < 0) return -1
+          v = v * 16 + d
+        }
+        return v
+      }
+      NR > 1 && $4 == "0A" {
+        idx = index($2, ":")
+        if (idx > 0) {
+          p = hex2dec(substr($2, idx + 1))
+          if (p > 0 && !seen[p]++) out = (out == "" ? p : out " " p)
+        }
+      }
+      END { print out }
+    ' $files 2>/dev/null
+    return 0
+  fi
+  if command -v netstat >/dev/null 2>&1; then
+    netstat -lnt 2>/dev/null
+  elif command -v ss >/dev/null 2>&1; then
+    ss -lnt 2>/dev/null
+  fi | awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /:[0-9]+$/) {
+          p = $i; sub(/.*:/, "", p)
+          if (p ~ /^[0-9]+$/ && !seen[p]++) out = (out == "" ? p : out " " p)
+          break
+        }
+      }
+    }
+    END { print out }
+  '
+}
+
 # Свободный порт для пробного запуска: сервис держит свой, а проба поднимает
 # собственный слушатель. Начинаем с порта сервиса + 1.
 tg_ws_proxy_rs_free_port() {
-  local base port
+  local base port busy
   base=$(tg_ws_proxy_rs_conf_get PORT); [ -n "$base" ] || base=1443
+  busy=" $(_tgws_listening_ports) "
   port=$((base + 1))
   while [ "$port" -lt $((base + 20)) ]; do
-    port_is_open "$port" || { echo "$port"; return 0; }
-    port=$((port + 1))
+    case "$busy" in
+      *" ${port} "*) port=$((port + 1)) ;;
+      *) echo "$port"; return 0 ;;
+    esac
   done
   return 1
 }
@@ -71,28 +127,29 @@ tg_ws_proxy_rs_free_port() {
 # иначе по порядку после 1443 (1444…1600). Если текущий PORT свободен или
 # на нём уже запущен наш tg-ws-proxy-rs — оставляем.
 tg_ws_proxy_rs_pick_listen_port() {
-  local cur p
+  local cur p busy cur_busy=0
   cur=$(tg_ws_proxy_rs_conf_get PORT 2>/dev/null) || cur=''
   [ -n "$cur" ] || cur=1443
 
   refresh_proc_cache
-  if proc_running tg-ws-proxy-rs && port_is_open "$cur"; then
+  busy=" $(_tgws_listening_ports) "
+  case "$busy" in *" ${cur} "*) cur_busy=1 ;; esac
+  if [ "$cur_busy" -eq 1 ] && proc_running tg-ws-proxy-rs; then
     echo "$cur"
     return 0
   fi
-  if ! port_is_open "$cur"; then
+  if [ "$cur_busy" -eq 0 ]; then
     echo "$cur"
     return 0
   fi
 
   for p in 1443 5443 8443; do
-    port_is_open "$p" || { echo "$p"; return 0; }
+    case "$busy" in *" ${p} "*) ;; *) echo "$p"; return 0 ;; esac
   done
   p=1444
   while [ "$p" -le 1600 ]; do
     case "$p" in 5443|8443) p=$((p + 1)); continue ;; esac
-    port_is_open "$p" || { echo "$p"; return 0; }
-    p=$((p + 1))
+    case "$busy" in *" ${p} "*) p=$((p + 1)) ;; *) echo "$p"; return 0 ;; esac
   done
   echo "1443"
   return 1
@@ -143,13 +200,19 @@ tg_ws_proxy_rs_target() {
   esac
 }
 
-tg_ws_proxy_rs_mb() {  # $1 = байты, $2 = знаков после точки (1 или 2)
-  case "$1" in ''|*[!0-9]*) return 1 ;; esac
-  # %.2f и %.1f заданы буквально: в BusyBox awk нет формы с «*».
-  if [ "${2:-2}" = "1" ]; then
-    awk -v b="$1" 'BEGIN{printf "%.1f МБ", b/1048576}'
+tg_ws_proxy_rs_mb() {  # $1 = байты, $2 = знаков после точки (1 или 2); чистая арифметика без awk
+  local b="$1" d="${2:-2}" whole rem frac
+  case "$b" in ''|*[!0-9]*) return 1 ;; esac
+  whole=$((b / 1048576))
+  rem=$((b % 1048576))
+  if [ "$d" = "1" ]; then
+    frac=$(((rem * 10 + 524288) / 1048576))
+    if [ "$frac" -ge 10 ]; then whole=$((whole + 1)); frac=$((frac - 10)); fi
+    printf '%d.%d МБ' "$whole" "$frac"
   else
-    awk -v b="$1" 'BEGIN{printf "%.2f МБ", b/1048576}'
+    frac=$(((rem * 100 + 524288) / 1048576))
+    if [ "$frac" -ge 100 ]; then whole=$((whole + 1)); frac=$((frac - 100)); fi
+    printf '%d.%02d МБ' "$whole" "$frac"
   fi
 }
 
@@ -261,7 +324,7 @@ tg_ws_proxy_rs_choose_variant() {
 
 tg_ws_proxy_rs_install() {
   local url="https://raw.githubusercontent.com/${TG_WS_PROXY_RS_REPO}/main/install.sh"
-  local script="/tmp/tgws-install.$$.sh" out rc upx_arg='' bin_size size_text esc
+  local script="/tmp/nfqws-tgws-install.$$.sh" out rc upx_arg='' bin_size size_text esc
   tg_ws_proxy_rs_choose_variant || return 1
   [ "$TG_WS_PROXY_RS_UPX" = "1" ] && upx_arg='--upx'
   if ! download_sh_validated "$url" "$script" 20000; then
@@ -336,7 +399,10 @@ tg_ws_proxy_rs_measure_domains() {
 # DC Telegram. Конфиг читается так же, как его читает init-скрипт — через
 # переменные окружения (с той же чисткой CR, что и там: файл мог побывать в
 # редакторе на Windows).
+# Запуск пробы без записи вариантов на flash:
+# [$1=override_dc] [$2=override_args] [$3=use_override: 0|1] [$4=override_cf_domain]
 tg_ws_proxy_rs_probe() {
+  local override_dc="${1:-}" override_args="${2:-}" use_override="${3:-0}" override_cf="${4:-}"
   local port out section verdict
   port=$(tg_ws_proxy_rs_free_port) || {
     warn "Нет свободного порта для проверки (заняты порты рядом с сервисным)."
@@ -356,6 +422,13 @@ tg_ws_proxy_rs_probe() {
     scrub_and_source "$TG_WS_PROXY_RS_CONF" 2>/dev/null
     scrub_and_source "$TG_WS_PROXY_RS_SECRET" 2>/dev/null
 
+    if [ "$use_override" = "1" ]; then
+      DC_IP="$override_dc"
+      EXTRA_ARGS="$override_args"
+      [ -n "$override_cf" ] && CF_DOMAIN="$override_cf"
+      export DC_IP
+    fi
+
     [ -n "${HOST:-}" ] && export TG_HOST="$HOST"
     [ -n "${LINK_IP:-}" ] && export TG_LINK_IP="$LINK_IP"
     [ -n "${SECRET:-}" ] && export TG_SECRET="$SECRET"
@@ -363,16 +436,11 @@ tg_ws_proxy_rs_probe() {
     [ -n "${CF_WORKER_DOMAIN:-}" ] && export TG_CF_WORKER_DOMAIN="$CF_WORKER_DOMAIN"
     [ -n "${MTPROTO_PROXY:-}" ] && export TG_MTPROTO_PROXY="$MTPROTO_PROXY"
 
-    # Если CF_DOMAIN уже выставлен замером — убираем --default-domains, чтобы не
-    # перебирать весь список повторно. Если замер пустой — --default-domains нужен,
-    # иначе cfproxy/cfworker останутся без origin.
     probe_args="${EXTRA_ARGS:-}"
     if [ -n "${CF_DOMAIN:-}" ]; then
       probe_args=$(printf '%s' "$probe_args" | sed 's/--default-domains//g' | tr -s ' ')
     fi
 
-    # Агрессивные таймауты только для пробы (сервисный конфиг не трогаем);
-    # для ws://:80 (--cf-disable-tls) CF timeout чуть мягче.
     export TG_WS_CONNECT_TIMEOUT=2
     export TG_CF_CONNECT_TIMEOUT=3
     export TG_UPSTREAM_CONNECT_TIMEOUT=2
@@ -384,9 +452,6 @@ tg_ws_proxy_rs_probe() {
     _tgws_exec_timeout 30 "$TG_WS_PROXY_RS_BIN" --port "$port" --check-listener $probe_args 2>&1
   )
 
-  # В том же прогоне проверяются и CF-домены из конфига, поэтому вердикт берём
-  # из секции своего слушателя, а не из кода выхода. Заодно запоминаем её
-  # латентность — по ней ищется быстрейший вариант лестницы.
   section=$(printf '%s\n' "$out" | sed -n '/Own listener/,/^=\{10,\}/p')
   verdict=$(printf '%s\n' "$section" | grep -o '\[\(OK \|FAIL\|SKIP\)\]' | head -1)
   TG_WS_PROXY_RS_LAST_MS=$(printf '%s\n' "$section" | grep -o '[0-9][0-9]*ms' | head -1 | tr -d 'ms')
@@ -420,25 +485,19 @@ tg_ws_proxy_rs_variant() {
   esac
 }
 
-# Проверяет каждый вариант пробой и складывает результат в
-# TG_WS_PROXY_RS_RESULTS строками «индекс|ms|вердикт|описание».
-# Сервис не перезапускается: проба поднимает собственный слушатель и читает
-# конфиг с диска.
+# Проверяет каждый вариант пробой в памяти без записи на flash.
+# [$1=override_cf_domain]
 tg_ws_proxy_rs_probe_variants() {
-  local i row dc args label ms total=6
+  local override_cf="${1:-}" i row dc args label ms total=6
   TG_WS_PROXY_RS_RESULTS=""
   info "Проверяю варианты (до ~30 с на каждый, всего $total; сначала без TLS CF)…"
   i=1
-  while :; do
-    row=$(tg_ws_proxy_rs_variant "$i") || break
-    dc=$(printf '%s' "$row" | cut -d'|' -f1)
-    args=$(printf '%s' "$row" | cut -d'|' -f2)
-    label=$(printf '%s' "$row" | cut -d'|' -f3)
-
+  while row=$(tg_ws_proxy_rs_variant "$i"); do
+    IFS='|' read -r dc args label <<EOF
+$row
+EOF
     info "  [$i/$total] $label …"
-    tg_ws_proxy_rs_conf_set DC_IP "$dc"
-    tg_ws_proxy_rs_conf_set EXTRA_ARGS "$args"
-    if tg_ws_proxy_rs_probe; then
+    if tg_ws_proxy_rs_probe "$dc" "$args" 1 "$override_cf"; then
       ms="$TG_WS_PROXY_RS_LAST_MS"; [ -n "$ms" ] || ms=0
       info "  [$i/$total] OK ${ms}ms"
       TG_WS_PROXY_RS_RESULTS="$TG_WS_PROXY_RS_RESULTS$i|$ms|OK|$label
@@ -487,7 +546,7 @@ tg_ws_proxy_rs_ask_variant() {
     else
       ask "Ни один путь не ответил. [Enter = не менять]: "
     fi
-    read -r pick
+    read_menu pick || return 0
 
     case "$pick" in
       "")
@@ -531,15 +590,12 @@ tg_ws_proxy_rs_variant_ok_for() {
   done
 }
 
-# Подбор параметров под сеть: CF-домены по замеру, затем перебор вариантов
-# лестницы с пробой каждого — список с результатами отдаётся пользователю,
-# какой путь взять, решает он.
+# Подбор параметров под сеть: замер в памяти, запись на flash только при выборе.
 tg_ws_proxy_rs_tune() {
-  local domains best orig_dc orig_args row
-  # Проба по ходу перебора пишет варианты в конфиг, поэтому исходные значения
-  # сохраняем: «не менять» должно вернуть именно их.
+  local domains best="" cur_cf orig_dc orig_args row new_dc new_args new_label cf_changed=0
   orig_dc=$(tg_ws_proxy_rs_conf_get DC_IP)
   orig_args=$(tg_ws_proxy_rs_conf_get EXTRA_ARGS)
+  cur_cf=$(tg_ws_proxy_rs_conf_get CF_DOMAIN)
   TG_WS_PROXY_RS_RESULTS=""
   TG_WS_PROXY_RS_PICK=""
   TG_WS_PROXY_RS_BEST_IDX=""
@@ -551,30 +607,32 @@ tg_ws_proxy_rs_tune() {
     warn "в hostlist nfqws2 (или свой --cf-domain в Cloudflare, SSL Flexible)."
   else
     best=$(printf '%s\n' "$domains" | tr '\n' ',' | sed 's/,$//')
-    tg_ws_proxy_rs_conf_set CF_DOMAIN "$best"
     info "CF-домены: $best"
   fi
 
-  # Все варианты проверяются пробой, а затем список отдаётся пользователю:
-  # какой путь взять — его решение, замер лишь показывает цену каждого.
-  tg_ws_proxy_rs_probe_variants
+  # Все варианты проверяются пробой без записи во flash на каждой попытке
+  tg_ws_proxy_rs_probe_variants "$best"
   tg_ws_proxy_rs_show_variants
   tg_ws_proxy_rs_ask_variant
 
+  if [ -n "$best" ] && [ "$best" != "$cur_cf" ]; then
+    tg_ws_proxy_rs_conf_set CF_DOMAIN "$best"
+    cf_changed=1
+  fi
+
   if [ -n "$TG_WS_PROXY_RS_PICK" ]; then
     row=$(tg_ws_proxy_rs_variant "$TG_WS_PROXY_RS_PICK")
-    tg_ws_proxy_rs_conf_set DC_IP "$(printf '%s' "$row" | cut -d'|' -f1)"
-    tg_ws_proxy_rs_conf_set EXTRA_ARGS "$(printf '%s' "$row" | cut -d'|' -f2)"
+    IFS='|' read -r new_dc new_args new_label <<EOF
+$row
+EOF
+    tg_ws_proxy_rs_conf_set DC_IP "$new_dc"
+    tg_ws_proxy_rs_conf_set EXTRA_ARGS "$new_args"
     tg_ws_proxy_rs_restart
-    info "Путь: $(printf '%s' "$row" | cut -d'|' -f3)"
+    info "Путь: $new_label"
     return 0
   fi
 
-  # Ничего не выбрано (или ни один путь не ответил) — возвращаем то, что было
-  # до подбора: перебор по ходу писал варианты в конфиг.
-  tg_ws_proxy_rs_conf_set DC_IP "$orig_dc"
-  tg_ws_proxy_rs_conf_set EXTRA_ARGS "$orig_args"
-  tg_ws_proxy_rs_restart
+  [ "$cf_changed" -eq 1 ] && tg_ws_proxy_rs_restart
 
   if tg_ws_proxy_rs_variant_ok_for "$orig_dc" "$orig_args"; then
     info "Оставлены прежние параметры — этот путь отвечает."

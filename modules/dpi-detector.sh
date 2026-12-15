@@ -6,9 +6,10 @@
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/dpi-detector.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 cleanup_dpi_detector_dupes() {
-  local primary="" f
-  if [ -x "$(dpi_detector_bin)" ]; then
-    primary=$(dpi_detector_bin)
+  local bin primary="" f
+  bin=$(dpi_detector_bin)
+  if [ -x "$bin" ]; then
+    primary="$bin"
   elif command -v dpi-detector >/dev/null 2>&1; then
     primary=$(command -v dpi-detector)
   fi
@@ -22,17 +23,19 @@ cleanup_dpi_detector_dupes() {
 
 menu_dpi_detector() {
   _dpi_detector_promote || true
+  local bin
+  bin=$(dpi_detector_bin)
 
-  if [ -x "$(dpi_detector_bin)" ]; then
+  if [ -x "$bin" ]; then
     echo
     info "Открываем: 10. dpi-detector"
-    info "Локально: $(dpi_detector_bin)"
+    info "Локально: $bin"
     printf '%s\n' "================================================"
     cleanup_dpi_detector_dupes
     if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
-      "$(dpi_detector_bin)" </dev/tty
+      "$bin" </dev/tty
     else
-      "$(dpi_detector_bin)"
+      "$bin"
     fi
     return 0
   fi
@@ -41,19 +44,20 @@ menu_dpi_detector() {
   run_menu_remote_sh "10" "dpi-detector" "$DPI_DETECTOR_INSTALL_URL" || return 1
 
   _dpi_detector_promote || true
+  bin=$(dpi_detector_bin)
 
   echo
   info "Очистка дубликатов dpi-detector (/tmp)..."
   cleanup_dpi_detector_dupes
-  if [ -x "$(dpi_detector_bin)" ]; then
-    info "Запуск $(dpi_detector_bin) ..."
+  if [ -x "$bin" ]; then
+    info "Запуск $bin ..."
     if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
-      "$(dpi_detector_bin)" </dev/tty
+      "$bin" </dev/tty
     else
-      "$(dpi_detector_bin)"
+      "$bin"
     fi
   else
-    warn "Бинарник $(dpi_detector_bin) не найден — запуск пропущен."
+    warn "Бинарник $bin не найден — запуск пропущен."
   fi
 }
 

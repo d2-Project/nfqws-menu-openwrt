@@ -48,15 +48,6 @@ $mag_init (start | stop | restart | status)
 EOF
 }
 
-# ---------------------------------------------------------------------------
-# 13. luci-app-telemt — LuCI Web UI + core daemon (Medvedolog/luci-app-telemt)
-# ---------------------------------------------------------------------------
-LUCI_TELEMT_REPO="Medvedolog/luci-app-telemt"
-LUCI_TELEMT_VER="3.5.8"
-TELEMT_OWRT_REPO="Medvedolog/telemt_owrt"
-TELEMT_OWRT_TAG="3.5.8-2"
-TELEMT_OWRT_VER="3.5.8-r2"
-
 remove_magitrickle() {
   local mag_init="/etc/init.d/magitrickle"
   if is_installed "magitrickle"; then

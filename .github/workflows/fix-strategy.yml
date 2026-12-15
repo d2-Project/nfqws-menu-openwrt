@@ -105,4 +105,6 @@ jobs:
 
           git add strategies/ SHA256SUMS
           git commit -m "fix: strategies — backslashes + OpenWrt paths + SHA256SUMS [skip ci]"
+          # избегаем race с параллельными push (SHA256SUMS bot / ручные коммиты)
+          git pull --rebase origin main
           git push

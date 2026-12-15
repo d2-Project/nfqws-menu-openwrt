@@ -91,6 +91,9 @@ draw_header() {
 # Make simple merge cidr after sorted
 merge_cidrs() {
     awk '
+    BEGIN {
+        for (k = 0; k <= 32; k++) pow2[k] = 2 ^ (32 - k)
+    }
     function ip2dec(ip,   a) {
         split(ip, a, ".")
         return (a[1] * 16777216) + (a[2] * 65536) + (a[3] * 256) + a[4]
@@ -104,7 +107,7 @@ merge_cidrs() {
             split(ip, a, "/")
             ip = a[1]; mask = int(a[2])
         }
-        sz = int(2 ^ (32 - mask))
+        sz = pow2[mask]
         s = int(ip2dec(ip) / sz) * sz
         e = s + sz - 1
 
@@ -123,11 +126,11 @@ merge_cidrs() {
         cur = s
         while (cur <= e) {
             for (m = 0; m <= 32; m++) {
-                sz = int(2 ^ (32 - m))
+                sz = pow2[m]
                 if (cur % sz == 0 && cur + sz - 1 <= e) break
             }
             print dec2ip(cur) "/" m
-            cur += int(2 ^ (32 - m))
+            cur += pow2[m]
         }
     }
     '
@@ -159,10 +162,6 @@ apply_cidr_filter() {
     fi
 }
 
-get_providers() {
-    awk -F':' '!/^[[:space:]]*(#|$)/ && $1 != "" { print $1 }' "$CONF_FILE" | sort -u
-}
-
 menu_detail_as() {
     local target_prov="$1" i mark choice target as_name curr_st new_st prov status
 
@@ -190,7 +189,7 @@ menu_detail_as() {
         echo "  0) Back"
         echo ""
         printf " Enter number AS for On/Off "
-        read -r choice
+        read -r choice || { rm -f "$SUB_IDX"; break; }
 
         case "$choice" in
             0) rm -f "$SUB_IDX"; break ;;
@@ -224,47 +223,37 @@ menu_detail_as() {
 }
 
 menu_providers() {
-    local i p has_enabled has_disabled mark st_code choice target prov_name curr_st new_st prov as_name status num p_name
+    local i choice target p_name st_code num
     while true; do
         draw_header
         echo " AS:"
         echo " --------------------------------------------------"
 
-        i=1
         rm -f "$PROV_IDX"
-
-        for p in $(get_providers); do
-            has_enabled=0
-            has_disabled=0
-
-            while IFS=':=' read -r prov as_name status || [ -n "$prov" ]; do
-                [ "$prov" != "$p" ] && continue
-                [ "$status" = "1" ] && has_enabled=1
-                [ "$status" = "0" ] && has_disabled=1
-            done < "$CONF_FILE"
-
-            if [ "$has_enabled" -eq 1 ] && [ "$has_disabled" -eq 1 ]; then
-                mark="[-]"
-                st_code="mix"
-            elif [ "$has_enabled" -eq 1 ]; then
-                mark="[*]"
-                st_code="on"
-            else
-                mark="[ ]"
-                st_code="off"
-            fi
-
-            printf " %2d) %s %s\n" "$i" "$mark" "$p"
-            echo "${i}:${p}:${st_code}" >> "$PROV_IDX"
-            i=$((i + 1))
-        done
+        awk -F'[:=]' '
+          !/^[[:space:]]*(#|$)/ && $1 != "" {
+            if (!seen[$1]++) order[++np] = $1
+            if ($3 == "1") on[$1] = 1
+            else if ($3 == "0") off[$1] = 1
+          }
+          END {
+            for (i = 1; i <= np; i++) {
+              p = order[i]
+              if (on[p] && off[p]) { mark = "[-]"; st = "mix" }
+              else if (on[p])      { mark = "[*]"; st = "on" }
+              else                 { mark = "[ ]"; st = "off" }
+              printf " %2d) %s %s\n", i, mark, p
+              print i ":" p ":" st > idx
+            }
+          }
+        ' idx="$PROV_IDX" "$CONF_FILE"
 
         echo " --------------------------------------------------"
         echo "$GREEN""  A) Enable all"$NC"    "$RED"D) Disable all""$NC"
         echo "  0) Menu"
         echo ""
         printf " Enter AS (<number> — Edit, t<number> — On/Off): "
-        read -r choice
+        read -r choice || { rm -f "$PROV_IDX"; break; }
 
         case "$choice" in
             0) rm -f "$PROV_IDX"; break ;;
@@ -307,63 +296,98 @@ menu_providers() {
     done
 }
 
+_as_pause() {
+    local _
+    echo " ------------------------------------------------"
+    printf " Press Enter for Menu..."
+    read -r _ || return 0
+}
+
+_as_commit_list() {
+    local new_file="$1" output_file="$2" ok_prefix="$3" err_msg="$4" ip_count
+    if [ -s "$new_file" ]; then
+        mv -f "$new_file" "$output_file"
+        ip_count=$(wc -l < "$output_file")
+        echo "$GREEN"" [✓] ${ok_prefix}: $(basename "$output_file") ($ip_count cidr)""$NC"
+    else
+        rm -f "$new_file"
+        echo "$RED"" [X] ${err_msg}""$NC"
+    fi
+}
+
 # Get ipset as list from z2k
 run_download_z2k() {
-    local output_file new_file ip_count _
+    local output_file temp_file new_file
     draw_header
     mkdir -p "$LISTS_DIR"
     output_file="${LISTS_DIR}/ipset_as.list"
+    temp_file="${output_file}.tmp.$$"
     new_file="${output_file}.new.$$"
 
     echo " Download from Z2K..."
     echo " ------------------------------------------------"
 
     fetch_url "$DOWNLOAD_URL_Z2K" | awk '
-      !/^[[:space:]]*(#|$)/ && !/:/ {
-        tok = (NF >= 2 && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) ? $2 : $1
-        if (tok ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) print tok
+      function valid_cidr(s,   a, b, i) {
+        if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 0
+        split(s, a, "/")
+        if (a[2] != "" && (int(a[2]) < 0 || int(a[2]) > 32)) return 0
+        split(a[1], b, ".")
+        for (i = 1; i <= 4; i++) if (int(b[i]) > 255) return 0
+        return 1
       }
-    ' | sort -u > "$new_file"
+      !/^[[:space:]]*(#|$)/ && !/:/ {
+        tok = (NF >= 2 && valid_cidr($2)) ? $2 : $1
+        if (valid_cidr(tok)) print tok
+      }
+    ' > "$temp_file"
 
-    if [ -s "$new_file" ]; then
-        mv -f "$new_file" "$output_file"
-        ip_count=$(wc -l < "$output_file")
-        echo "$GREEN"" [✓] Done! Full file: $(basename "$output_file") ($ip_count cidr)""$NC"
-    else
-        rm -f "$new_file"
-        echo "$RED"" [X] Error: Downloaded file is empty! Old file untouched.""$NC"
-    fi
+    _as_aggregate_cidrs "$temp_file" "$new_file"
+    rm -f "$temp_file"
+    _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
+    _as_pause
+}
 
-    echo " ------------------------------------------------"
-    printf " Press Enter for Menu..."
-    read -r _
+_as_aggregate_cidrs() {
+    local raw_file="$1" out_file="$2"
+    [ -s "$raw_file" ] || return 0
+    grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$raw_file" \
+        | awk '
+            function valid_cidr(s,   a, b, i) {
+                split(s, a, "/")
+                if (a[2] != "" && (int(a[2]) < 0 || int(a[2]) > 32)) return 0
+                split(a[1], b, ".")
+                for (i = 1; i <= 4; i++) if (int(b[i]) > 255) return 0
+                return 1
+            }
+            valid_cidr($0)
+        ' \
+        | apply_cidr_filter \
+        | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
+        | merge_cidrs > "$out_file"
 }
 
 run_download_flowseal() {
+    local output_file temp_file new_file
     draw_header
     mkdir -p "$LISTS_DIR"
     output_file="${LISTS_DIR}/ipset_as.list"
+    temp_file="${output_file}.tmp.$$"
+    new_file="${output_file}.new.$$"
 
     echo " Download from Flowseal..."
     echo " ------------------------------------------------"
 
-    $FETCHER "$DOWNLOAD_URL_FLOWSEAL" | sort -u > "$output_file"
-
-    if [ -s "$output_file" ]; then
-        ip_count=$(wc -l < "$output_file")
-        echo "$GREEN"" [✓] Done! Full file: $(basename "$output_file") ($ip_count cidr)""$NC"
-    else
-        echo "$RED"" [X] Error: Downloaded file is empty!""$NC"
-    fi
-
-    echo " ------------------------------------------------"
-    printf " Press Enter for Menu..."
-    read -r _
+    fetch_url "$DOWNLOAD_URL_FLOWSEAL" > "$temp_file"
+    _as_aggregate_cidrs "$temp_file" "$new_file"
+    rm -f "$temp_file"
+    _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
+    _as_pause
 }
 
 # Download all as
 run_download_all_as() {
-    local output_file temp_file new_file all_as_list as ip_count _
+    local output_file temp_file new_file all_as_list as
     draw_header
     mkdir -p "$LISTS_DIR"
     output_file="${LISTS_DIR}/ipset_as.list"
@@ -385,31 +409,15 @@ run_download_all_as() {
 
     echo ""
     echo " Optimize ipset list..."
-    if [ -s "$temp_file" ]; then
-        grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$temp_file" \
-            | apply_cidr_filter \
-            | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
-            | merge_cidrs > "$new_file"
-    fi
-
-    if [ -s "$new_file" ]; then
-        mv -f "$new_file" "$output_file"
-        ip_count=$(wc -l < "$output_file")
-        echo "$GREEN"" [✓] Done! Full file: $(basename "$output_file") ($ip_count cidr)""$NC"
-    else
-        rm -f "$new_file"
-        echo "$RED"" [X] Error: Downloaded file is empty! Old file untouched.""$NC"
-    fi
-
+    _as_aggregate_cidrs "$temp_file" "$new_file"
     rm -f "$temp_file"
-    echo " ------------------------------------------------"
-    printf " Press Enter for Menu..."
-    read -r _
+    _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
+    _as_pause
 }
 
 # Download selected as
 run_download_providers() {
-    local active_providers prov output_file temp_file new_file as_list as ip_count _
+    local active_providers prov output_file temp_file new_file as_list as
     draw_header
     mkdir -p "$LISTS_DIR"
     echo " Download selected AS..."
@@ -435,30 +443,14 @@ run_download_providers() {
                 echo "" >> "$temp_file"
             done
 
-            if [ -s "$temp_file" ]; then
-                grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$temp_file" \
-                    | apply_cidr_filter \
-                    | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
-                    | merge_cidrs > "$new_file"
-            fi
-
-            if [ -s "$new_file" ]; then
-                mv -f "$new_file" "$output_file"
-                ip_count=$(wc -l < "$output_file")
-                echo "$GREEN"" [✓] Done! File: $(basename "$output_file") ($ip_count cidr).""$NC"
-            else
-                rm -f "$new_file"
-                echo "$RED"" [X] Error: No data! Old file untouched.""$NC"
-            fi
-
+            _as_aggregate_cidrs "$temp_file" "$new_file"
             rm -f "$temp_file"
+            _as_commit_list "$new_file" "$output_file" "Done! File" "Error: No data! Old file untouched."
             echo ""
         done
     fi
 
-    echo " --------------------------------------------------"
-    printf " Press Enter for Menu..."
-    read -r _
+    _as_pause
 }
 
 # Main menu
@@ -475,7 +467,7 @@ while true; do
     echo " 0) Exit"
     echo ""
     printf " Enter: "
-    read -r main_choice
+    read -r main_choice || break
 
     case "$main_choice" in
         1) run_download_z2k ;;

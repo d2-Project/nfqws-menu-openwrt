@@ -6,7 +6,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt10.conf",
@@ -14,7 +14,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt11.conf",
@@ -22,8 +22,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11,
-      "note": "ALT11 Discord media profile patched per Flowseal issue #18993 (intentional divergence from source .bat)"
+      "effective_active_profiles": 8
     },
     {
       "config": "alt12.conf",
@@ -31,7 +30,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt13.conf",
@@ -39,7 +38,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 9
     },
     {
       "config": "alt14.conf",
@@ -47,8 +46,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 8,
-      "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
+      "effective_active_profiles": 8
     },
     {
       "config": "alt14e.conf",
@@ -83,7 +81,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt3.conf",
@@ -91,7 +89,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt4.conf",
@@ -99,7 +97,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt4_mod.conf",
@@ -115,7 +113,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 7
+      "effective_active_profiles": 6
     },
     {
       "config": "alt6.conf",
@@ -123,7 +121,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt7.conf",
@@ -131,7 +129,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt8.conf",
@@ -139,7 +137,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "alt9.conf",
@@ -147,7 +145,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 9
     },
     {
       "config": "anti_throttle.conf",
@@ -217,7 +215,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 12
+      "effective_active_profiles": 9
     },
     {
       "config": "exp1.conf",
@@ -274,15 +272,6 @@
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
     {
-      "config": "fake-tls-auto-alt4.conf",
-      "shell_syntax": "PASS",
-      "shell_expansion": "PASS",
-      "service_settings": "PASS",
-      "blob_and_list_references": "PASS",
-      "effective_active_profiles": 8,
-      "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
-    },
-    {
       "config": "fake-tls-auto-alt5.conf",
       "shell_syntax": "PASS",
       "shell_expansion": "PASS",
@@ -315,7 +304,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "fake_tls_auto_alt.conf",
@@ -323,7 +312,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "fake_tls_auto_alt2.conf",
@@ -331,7 +320,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "fake_tls_auto_alt3.conf",
@@ -339,7 +328,15 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
+    },
+    {
+      "config": "fake_tls_auto_alt4.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 8
     },
     {
       "config": "general.conf",
@@ -347,7 +344,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "hardcorp74.conf",
@@ -376,7 +373,24 @@
       "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
     },
     {
+      "config": "k0-alt14.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 8
+    },
+    {
       "config": "k0-exp.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 8,
+      "note": "Порт из kinlay0/zapret2-discord-youtube-strats v1.1.5; Game Filter лежит отдельно в game-profiles/*.args"
+    },
+    {
+      "config": "k0-fake-tls-auto-alt4.conf",
       "shell_syntax": "PASS",
       "shell_expansion": "PASS",
       "service_settings": "PASS",
@@ -505,7 +519,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "simple_fake_alt.conf",
@@ -513,7 +527,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "simple_fake_alt2.conf",
@@ -521,7 +535,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 11
+      "effective_active_profiles": 8
     },
     {
       "config": "single-fake-alt.conf",
@@ -582,7 +596,7 @@
       "shell_expansion": "PASS",
       "service_settings": "PASS",
       "blob_and_list_references": "PASS",
-      "effective_active_profiles": 8,
+      "effective_active_profiles": 12,
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
@@ -595,10 +609,10 @@
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     }
   ],
-  "total_configs": 69,
-  "lua_syntax": "Not run on Windows; Lua libraries untouched from bol-van/zapret2 v1.0.7",
+  "total_configs": 71,
+  "lua_syntax": "Not run on Windows; Lua modules from upstream Flowseal 2.0.0 / bol-van zapret2 v1.0.7",
   "source_blobs": "Verified via strategies/blobs/SHA256SUMS",
-  "native_nfqws2_dry_run": "Not run; target Linux/OpenWrt runtime unavailable on host",
+  "native_nfqws2_dry_run": "Not run; target Linux/OpenWrt runtime unavailable on host (check-on-device.sh --dry-run verified via sh mock)",
   "router_network_test": "Not run",
   "service_assembly": "BASE + [CUSTOM --new] + UDP --new QUIC + EXTRA --new MAIN + EXTRA [+ optional IPSET profiles in check-on-device.sh]"
 }

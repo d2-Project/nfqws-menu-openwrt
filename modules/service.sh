@@ -10,30 +10,51 @@
 # ---------------------------------------------------------------------------
 remove_backups() {
   local dirs="$CONF_BASE_DIR/nfqws $CONF_BASE_DIR/nfqws2 $CONF_BASE_DIR/nfqws2/lists"
-  local d f count=0 found=""
+  local d f count=0 found="" nl st_file
+  nl=$(printf '\n')
 
   echo
-  info "Поиск резервных копий (.bak.* , *.conf-opkg , *.list-opkg)..."
+  info "Поиск резервных копий (.bak.* , *.conf-opkg , *.list-opkg , opkg .bak)..."
   for d in $dirs; do
     [ -d "$d" ] || continue
     for f in "$d"/*.bak.* "$d"/*.conf-opkg "$d"/*.list-opkg; do
       [ -f "$f" ] || continue
-      found="$found $f"
+      found="${found}${f}${nl}"
     done
   done
+  for d in /etc/opkg /opt/etc/opkg; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*.bak; do
+      [ -f "$f" ] || continue
+      found="${found}${f}${nl}"
+    done
+  done
+  st_file=$(_opkg_status_path 2>/dev/null || true)
+  if [ -n "$st_file" ]; then
+    for f in "${st_file}".bak.corrupt.*; do
+      [ -f "$f" ] || continue
+      found="${found}${f}${nl}"
+    done
+  fi
   if [ -z "$found" ]; then
     info "Резервные копии не найдены."
     return 0
   fi
-  for f in $found; do
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
     echo "  $f"
     count=$((count + 1))
-  done
+  done <<EOF
+$found
+EOF
   echo
   if confirm_no "Удалить найденные файлы ($count шт.)?"; then
-    for f in $found; do
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
       rm -f "$f" && info "  удалён: $f" || warn "  не удалось: $f"
-    done
+    done <<EOF
+$found
+EOF
     info "Готово."
   else
     info "Отменено."
@@ -423,7 +444,7 @@ service_mirror_menu() {
     echo "      0. ${LBL_BACK_ITEM}"
     echo
     ask "${LBL_YOUR_CHOICE} [0]: "
-    read -r mchoice
+    read_menu mchoice || return 0
     case "$mchoice" in
       1) mirror_apply "https://downloads.openwrt.org" ;;
       2) mirror_apply "https://mirrors.aliyun.com/openwrt" ;;
@@ -433,7 +454,7 @@ service_mirror_menu() {
       6)
         echo
         ask "Введите базовый URL зеркала (например: https://mirrors.aliyun.com/openwrt): "
-        read -r custom_url
+        read_menu custom_url || custom_url=""
         if [ -n "$custom_url" ]; then
           mirror_apply "$custom_url"
         else
@@ -470,7 +491,7 @@ _opkg_status_path() {
 
 # Починить базу OPKG status: NUL-байты и склеенные записи (из-за аварийного отключения питания) -> segfault opkg
 _opkg_repair_status() {
-  local st="${1:-}" bak tmp fixed n0 n1 nuls
+  local st="${1:-}" bak fixed n0 n1 nuls
   if [ -z "$st" ]; then
     st=$(_opkg_status_path 2>/dev/null || true)
   fi
@@ -488,22 +509,25 @@ _opkg_repair_status() {
   bak="${st}.bak.corrupt.$(date +%Y%m%d%H%M%S)"
   cp -a "$st" "$bak" 2>/dev/null || true
   info "  Бэкап: $bak"
-  tmp="/tmp/opkg-status-$$.nonul"
-  fixed="/tmp/opkg-status-$$.fixed"
-  tr -d '\000' < "$st" > "$tmp" 2>/dev/null || cp "$st" "$tmp"
-  awk 'BEGIN{RS="";ORS="\n\n"} /^Package: / && /Status: / {print}' "$tmp" > "$fixed"
-  n0=$(grep -c '^Package:' "$st" 2>/dev/null)
-  n1=$(grep -c '^Package:' "$fixed" 2>/dev/null)
+  fixed="/tmp/nfqws-opkg-status-$$.fixed"
+  read -r n0 n1 <<EOF || true
+$(tr -d '\000' < "$st" 2>/dev/null | awk -v out="$fixed" '
+  BEGIN { RS=""; ORS="\n\n" }
+  /Package:[[:space:]]*/ { n0++ }
+  /^Package: / && /Status: / { print > out; n1++ }
+  END { close(out); print n0 + 0, n1 + 0 }
+')
+EOF
   case "$n0" in ''|*[!0-9]*) n0=0 ;; esac
   case "$n1" in ''|*[!0-9]*) n1=0 ;; esac
   if [ ! -s "$fixed" ]; then
     error "  Не удалось восстановить базу $st"
-    rm -f "$tmp" "$fixed"
+    rm -f "$fixed"
     return 1
   fi
   cp "$fixed" "$st"
   info "  База opkg восстановлена: записей ~$n0 -> $n1 (NUL-байты удалены)."
-  rm -f "$tmp" "$fixed"
+  rm -f "$fixed"
   return 0
 }
 

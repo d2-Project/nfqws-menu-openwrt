@@ -12,7 +12,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.3.0"
+SCRIPT_VERSION="0.3.1"
 
 RAW_BASE="https://raw.githubusercontent.com/Dea1hwa1cher/nfqws-menu-openwrt/main"
 STRATEGIES_API="https://api.github.com/repos/Dea1hwa1cher/nfqws-menu-openwrt/contents/strategies"
@@ -65,6 +65,17 @@ ROUTER_FW_TYPE="unknown"   # fw4 (nftables) | fw3 (iptables) | unknown
 OS_HAS_NF_QUEUE=""  # 1=модули NFQUEUE есть/загружены, 0=нет, ""=не определено
 OS_CHECKED=0
 DISTRIB_ARCH_VAL=""
+ARCH=""
+ARCH_RAW=""
+ARCH_SOURCE=""      # opkg | conf | openwrt_release | uname | none | ""
+PKG_BACKEND=""
+OPKG_CACHE_DIRTY=1
+_RKN_CONF_CHANGED=0
+GH_RAW_FAILED=0
+GH_CDN_PREF=""
+FALLBACK_IFACE_PREF=""
+TG_WS_PROXY_RS_BIN="/usr/bin/tg-ws-proxy-rs"
+TG_WS_PROXY_RS_INIT="/etc/init.d/tg-ws-proxy-rs"
 
 CONF_BASE_DIR="/etc"
 INIT_BASE_DIR="/etc/init.d"
@@ -72,6 +83,17 @@ STATUS_FILE="/usr/lib/opkg/status"
 OPKG_CONF_DIR="/etc/opkg"
 APK_REPO_DIR="/etc/apk/repositories.d"
 APK_KEYS_DIR="/etc/apk/keys"
+
+_strip_cr_quotes() {
+  local v="$1" cr
+  cr=$(printf '\r')
+  v="${v%"$cr"}"
+  case "$v" in
+    \"*\") v="${v#\"}"; v="${v%\"}" ;;
+    \'*\') v="${v#\'}"; v="${v%\'}" ;;
+  esac
+  printf '%s' "$v"
+}
 
 detect_os() {
   [ "$OS_CHECKED" = "1" ] && return 0
@@ -91,13 +113,18 @@ detect_os() {
 
   case "$ROUTER_OS" in
     openwrt)
-      local id release rev arch desc
+      local id="" release="" rev="" arch="" desc="" k v
       if [ -f /etc/openwrt_release ]; then
-        id=$(sed -n "s/^DISTRIB_ID=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
-        release=$(sed -n "s/^DISTRIB_RELEASE=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
-        rev=$(sed -n "s/^DISTRIB_REVISION=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
-        arch=$(sed -n "s/^DISTRIB_ARCH=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
-        desc=$(sed -n "s/^DISTRIB_DESCRIPTION=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
+        while IFS='=' read -r k v || [ -n "$k" ]; do
+          v=$(_strip_cr_quotes "$v")
+          case "$k" in
+            DISTRIB_ID)          id="$v" ;;
+            DISTRIB_RELEASE)     release="$v" ;;
+            DISTRIB_REVISION)    rev="$v" ;;
+            DISTRIB_ARCH)        arch="$v" ;;
+            DISTRIB_DESCRIPTION) desc="$v" ;;
+          esac
+        done < /etc/openwrt_release
       fi
       ROUTER_OS_NAME="${id:-OpenWrt}"
       ROUTER_OS_VER="${release:-}"
@@ -112,7 +139,7 @@ detect_os() {
 
       # Определение модели оборудования в OpenWrt
       if [ -f /tmp/sysinfo/model ]; then
-        ROUTER_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null | tr -d '\r\n')
+        ROUTER_MODEL=$(tr -d '\r\n' < /tmp/sysinfo/model 2>/dev/null)
       elif [ -f /proc/device-tree/model ]; then
         ROUTER_MODEL=$(tr -d '\0\r\n' < /proc/device-tree/model 2>/dev/null)
       elif command -v ubus >/dev/null 2>&1; then
@@ -128,10 +155,12 @@ detect_os() {
         ROUTER_FW_TYPE="fw3"
       fi
 
-      # Проверка наличия модулей NFQUEUE в ядре OpenWrt
-      if lsmod 2>/dev/null | grep -qE 'nft_queue|xt_NFQUEUE|ipt_NFQUEUE|nfnetlink_queue'; then
+      # Проверка наличия модулей NFQUEUE: сначала sysfs/procfs (0 форков), затем lsmod/opkg/apk
+      if [ -r /proc/net/netfilter/nfnetlink_queue ] || \
+         [ -d /sys/module/nft_queue ] || [ -d /sys/module/xt_NFQUEUE ] || \
+         [ -d /sys/module/ipt_NFQUEUE ] || [ -d /sys/module/nfnetlink_queue ]; then
         OS_HAS_NF_QUEUE=1
-      elif [ -r /proc/net/netfilter/nfnetlink_queue ]; then
+      elif lsmod 2>/dev/null | grep -qE 'nft_queue|xt_NFQUEUE|ipt_NFQUEUE|nfnetlink_queue'; then
         OS_HAS_NF_QUEUE=1
       elif [ -r /usr/lib/opkg/status ] && grep -qE '^Package:[[:space:]]*kmod-(nft-queue|ipt-nfqueue)' /usr/lib/opkg/status 2>/dev/null; then
         OS_HAS_NF_QUEUE=1
@@ -145,17 +174,22 @@ detect_os() {
     generic|*)
       ROUTER_OS="generic"
       ROUTER_OS_NAME="Linux"
+      local k v
       if [ -f /etc/os-release ]; then
-        ROUTER_OS_NAME=$(sed -n "s/^NAME=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/os-release 2>/dev/null | head -1)
-        ROUTER_OS_VER=$(sed -n "s/^VERSION_ID=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/os-release 2>/dev/null | head -1)
+        while IFS='=' read -r k v || [ -n "$k" ]; do
+          v=$(_strip_cr_quotes "$v")
+          case "$k" in
+            NAME)       [ -n "$v" ] && ROUTER_OS_NAME="$v" ;;
+            VERSION_ID) [ -n "$v" ] && ROUTER_OS_VER="$v" ;;
+          esac
+        done < /etc/os-release
       fi
       ROUTER_TITLE="${ROUTER_OS_NAME}${ROUTER_OS_VER:+ $ROUTER_OS_VER}"
       ROUTER_MODEL=$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null || uname -n 2>/dev/null || echo "Linux Device")
       ;;
   esac
+  pkg_backend >/dev/null 2>&1 || true
 }
-
-detect_os
 
 # ---------------------------------------------------------------------------
 # Язык UI (${CONF_BASE_DIR}/nfqws-menu/nfqws-menu.lang, env NFQWS_MENU_LANG / NFQWS_MENU_UTF8)
@@ -176,10 +210,14 @@ ui_detect_default_lang() {
     1|yes|true|on|ON)  echo "ru"; return ;;
     0|no|false|off|OFF) echo "en"; return ;;
   esac
-  if [ -f "$UI_LANG_FILE" ]; then
-    case "$(cat "$UI_LANG_FILE" 2>/dev/null | tr -d ' \r\n')" in
-      ru|RU) echo "ru"; return ;;
-      en|EN) echo "en"; return ;;
+  if [ -r "$UI_LANG_FILE" ]; then
+    local _ul="" _cr
+    _cr=$(printf '\r')
+    IFS= read -r _ul < "$UI_LANG_FILE" 2>/dev/null || _ul=""
+    _ul="${_ul%"$_cr"}"
+    case "$_ul" in
+      *ru*|*RU*) echo "ru"; return ;;
+      *en*|*EN*) echo "en"; return ;;
     esac
   fi
   if [ -n "${SSH_CONNECTION:-}" ] || [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
@@ -356,14 +394,21 @@ pause_press_enter() {
 # Интерфейсы из FALLBACK_IFACES, которые есть в системе и не в состоянии down.
 # WireGuard/Amnezia часто дают operstate=unknown — их тоже берём.
 list_up_fallback_ifaces() {
-  local iface oper
+  local iface oper up_list=""
   for iface in $FALLBACK_IFACES; do
     [ -d "/sys/class/net/$iface" ] || continue
-    oper=$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || echo down)
+    IFS= read -r oper < "/sys/class/net/$iface/operstate" 2>/dev/null || oper="down"
     case "$oper" in
       down) continue ;;
     esac
-    echo "$iface"
+    if [ -n "${FALLBACK_IFACE_PREF:-}" ] && [ "$iface" = "$FALLBACK_IFACE_PREF" ]; then
+      printf '%s\n' "$iface"
+    else
+      up_list="${up_list}${up_list:+ }${iface}"
+    fi
+  done
+  for iface in $up_list; do
+    printf '%s\n' "$iface"
   done
 }
 
@@ -405,10 +450,10 @@ list_strategies_from_cache() {
 }
 
 # Альтернативные URL для raw.githubusercontent.com / api.github.com (зеркала CDN).
-# Печатает по одному URL на строку; исходный — первым.
+# Учитывает липкое состояние сессии: GH_RAW_FAILED / GH_CDN_PREF.
 github_alt_urls() {
-  # Порядок: оригинал → CDN → ghproxy (мёртвый proxy не первым)
   local url="$1" rest owner repo ref path_rest cdn_path
+  local u_raw u_fastly u_cdn u_ghp
 
   case "$url" in
     https://raw.githubusercontent.com/*)
@@ -425,10 +470,23 @@ github_alt_urls() {
         # для jsDelivr/ghproxy query убираем, чтобы CDN не ломали путь.
         cdn_path="$path_rest"
         case "$cdn_path" in *\?*) cdn_path="${cdn_path%%\?*}" ;; esac
-        printf '%s\n' "https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path_rest}"
-        printf '%s\n' "https://fastly.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
-        printf '%s\n' "https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
-        printf '%s\n' "https://ghproxy.net/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${cdn_path}"
+        u_raw="https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path_rest}"
+        u_fastly="https://fastly.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
+        u_cdn="https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${cdn_path}"
+        u_ghp="https://ghproxy.net/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${cdn_path}"
+        if [ "${GH_RAW_FAILED:-0}" = "1" ]; then
+          case "${GH_CDN_PREF:-}" in
+            cdn)     printf '%s\n' "$u_cdn" "$u_fastly" "$u_ghp" "$u_raw" ;;
+            ghproxy) printf '%s\n' "$u_ghp" "$u_fastly" "$u_cdn" "$u_raw" ;;
+            *)       printf '%s\n' "$u_fastly" "$u_cdn" "$u_ghp" "$u_raw" ;;
+          esac
+        else
+          case "${GH_CDN_PREF:-}" in
+            cdn)     printf '%s\n' "$u_raw" "$u_cdn" "$u_fastly" "$u_ghp" ;;
+            ghproxy) printf '%s\n' "$u_raw" "$u_ghp" "$u_fastly" "$u_cdn" ;;
+            *)       printf '%s\n' "$u_raw" "$u_fastly" "$u_cdn" "$u_ghp" ;;
+          esac
+        fi
         return 0
       fi
       ;;
@@ -564,11 +622,66 @@ _http_get_file_progress() { _http_get_file_impl "$1" "$2" "${3:-}" 1; }
 #   min=N     — минимум байт (для sh по умолчанию 8000)
 #   timeout=N — CURL_MAX_TIME / WGET на эту загрузку
 # ---------------------------------------------------------------------------
+_download_sticky_update() {
+  local orig_url="$1" ok_alt="$2" iface="${3:-}"
+  case "$orig_url" in
+    https://raw.githubusercontent.com/*)
+      case "$ok_alt" in
+        https://raw.githubusercontent.com/*) GH_RAW_FAILED=0 ;;
+        https://fastly.jsdelivr.net/*)       GH_RAW_FAILED=1; GH_CDN_PREF="fastly" ;;
+        https://cdn.jsdelivr.net/*)          GH_RAW_FAILED=1; GH_CDN_PREF="cdn" ;;
+        https://ghproxy.net/*)               GH_RAW_FAILED=1; GH_CDN_PREF="ghproxy" ;;
+      esac
+      ;;
+  esac
+  [ -n "$iface" ] && FALLBACK_IFACE_PREF="$iface"
+  return 0
+}
+
+# Одна попытка скачать $1 → $2 с валидацией размера и (опц.) shebang / sh -n.
+_download_try_file() {
+  local alt="$1" dest="$2" progress="$3" min_bytes="$4" validate_sh="$5" iface="${6:-}" quiet="${7:-0}"
+  local sz syn_err
+  rm -f "$dest"
+  if [ "$progress" -eq 1 ]; then
+    _http_get_file_progress "$alt" "$dest" "$iface" || return 1
+  else
+    _http_get_file "$alt" "$dest" "$iface" || return 1
+  fi
+  if [ "$min_bytes" -gt 0 ]; then
+    sz=$(wc -c < "$dest" 2>/dev/null | tr -d ' \t')
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    if [ "$sz" -lt "$min_bytes" ]; then
+      [ "$quiet" = "0" ] && warn "Обрывок (${sz} Б < ${min_bytes}) — другой источник..." >&2
+      rm -f "$dest"
+      return 1
+    fi
+  fi
+  if [ "$validate_sh" -eq 1 ]; then
+    if ! head -1 "$dest" | grep -qE '^#!/(usr/)?bin/(sh|bash)'; then
+      [ "$quiet" = "0" ] && warn "Нет shebang — пропуск источника" >&2
+      rm -f "$dest"
+      return 1
+    fi
+    if [ "$quiet" = "0" ]; then
+      syn_err=$(sh -n "$dest" 2>&1) || {
+        warn "Скрипт битый (syntax) — пропуск источника" >&2
+        [ -n "$syn_err" ] && printf '%s\n' "$syn_err" >&2
+        rm -f "$dest"
+        return 1
+      }
+    else
+      sh -n "$dest" 2>/dev/null || { rm -f "$dest"; return 1; }
+    fi
+  fi
+  return 0
+}
+
 download_file() {
   local url="$1" dest="$2"
   shift 2
   local progress=0 validate_sh=0 min_bytes=0 timeout="" connect=""
-  local alt iface sz syn_err ok=0 _c _m _w
+  local alt iface ok=0 _c _m _w alts
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -586,7 +699,9 @@ download_file() {
     min_bytes=8000
   fi
 
-  mkdir -p "$(dirname "$dest")" 2>/dev/null || true
+  case "$dest" in
+    */*) mkdir -p "${dest%/*}" 2>/dev/null || true ;;
+  esac
   rm -f "$dest"
 
   _c="$CURL_CONNECT_TIMEOUT"
@@ -608,37 +723,11 @@ download_file() {
     WGET_TIMEOUT=20
   fi
 
-  for alt in $(github_alt_urls "$url"); do
-    rm -f "$dest"
-    # Только fallback-зеркала (основной URL уже в «Источник:»)
+  alts=$(github_alt_urls "$url")
+  for alt in $alts; do
     [ "$validate_sh" -eq 1 ] && [ "$alt" != "$url" ] && info "Пробуем зеркало: $alt" >&2
-    if [ "$progress" -eq 1 ]; then
-      _http_get_file_progress "$alt" "$dest" || continue
-    else
-      _http_get_file "$alt" "$dest" || continue
-    fi
-
-    sz=$(wc -c < "$dest" 2>/dev/null | tr -d ' \t')
-    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
-    if [ "$min_bytes" -gt 0 ] && [ "$sz" -lt "$min_bytes" ]; then
-      warn "Обрывок (${sz} Б < ${min_bytes}) — другой источник..." >&2
-      rm -f "$dest"
-      continue
-    fi
-    if [ "$validate_sh" -eq 1 ]; then
-      if ! head -1 "$dest" | grep -qE '^#!/(usr/)?bin/(sh|bash)'; then
-        warn "Нет shebang — пропуск источника" >&2
-        rm -f "$dest"
-        continue
-      fi
-      syn_err=$(sh -n "$dest" 2>&1) || {
-        warn "Скрипт битый (syntax) — пропуск источника" >&2
-        [ -n "$syn_err" ] && printf '%s\n' "$syn_err" >&2
-        rm -f "$dest"
-        continue
-      }
-    fi
-
+    _download_try_file "$alt" "$dest" "$progress" "$min_bytes" "$validate_sh" "" 0 || continue
+    _download_sticky_update "$url" "$alt" ""
     ok=1
     [ "$alt" != "$url" ] && info "Скачано через зеркало" >&2
     break
@@ -647,23 +736,9 @@ download_file() {
   if [ "$ok" -ne 1 ] && [ "$HTTP_CLIENT" = "curl" ]; then
     for iface in $(list_up_fallback_ifaces); do
       warn "Основной канал недоступен, пробуем через $iface ..." >&2
-      for alt in $(github_alt_urls "$url"); do
-        rm -f "$dest"
-        if [ "$progress" -eq 1 ]; then
-          _http_get_file_progress "$alt" "$dest" "$iface" || continue
-        else
-          _http_get_file "$alt" "$dest" "$iface" || continue
-        fi
-        sz=$(wc -c < "$dest" 2>/dev/null | tr -d ' \t')
-        case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
-        if [ "$min_bytes" -gt 0 ] && [ "$sz" -lt "$min_bytes" ]; then
-          rm -f "$dest"
-          continue
-        fi
-        if [ "$validate_sh" -eq 1 ]; then
-          head -1 "$dest" | grep -qE '^#!/(usr/)?bin/(sh|bash)' || { rm -f "$dest"; continue; }
-          sh -n "$dest" 2>/dev/null || { rm -f "$dest"; continue; }
-        fi
+      for alt in $alts; do
+        _download_try_file "$alt" "$dest" "$progress" "$min_bytes" "$validate_sh" "$iface" 1 || continue
+        _download_sticky_update "$url" "$alt" "$iface"
         ok=1
         info "Скачано через $iface" >&2
         break 2
@@ -694,9 +769,10 @@ download_sh_validated() {
 
 # Скачать URL в stdout: прямой → зеркала GitHub → туннели (--interface).
 fetch_url() {
-  local url="$1" alt iface body
+  local url="$1" alt iface body alts
+  alts=$(github_alt_urls "$url")
   # 1) оригинал + CDN-зеркала
-  for alt in $(github_alt_urls "$url"); do
+  for alt in $alts; do
     if body=$(_http_get_stdout "$alt"); then
       if [ -n "$body" ]; then
         [ "$alt" != "$url" ] && info "Скачано через зеркало" >&2
@@ -706,10 +782,10 @@ fetch_url() {
     fi
   done
   # 2) туннели
-  if command -v curl >/dev/null 2>&1; then
+  if http_client_probe && [ "$HTTP_CLIENT" = "curl" ]; then
     for iface in $(list_up_fallback_ifaces); do
       warn "Основной канал недоступен, пробуем через $iface ..." >&2
-      for alt in $(github_alt_urls "$url"); do
+      for alt in $alts; do
         if body=$(_http_get_stdout "$alt" "$iface"); then
           if [ -n "$body" ]; then
             info "Скачано через $iface" >&2
@@ -724,8 +800,10 @@ fetch_url() {
 }
 
 # ---------------------------------------------------------------------------
-# SHA256 для blobs (strategies/blobs/SHA256SUMS)
+# SHA256 для репозитория и blobs (единый SHA256SUMS + fallback strategies/blobs/SHA256SUMS)
 # ---------------------------------------------------------------------------
+REPO_SHA256SUMS_URL="${RAW_BASE}/SHA256SUMS"
+REPO_SHA256SUMS_CACHE="/tmp/nfqws-repo-SHA256SUMS"
 BLOBS_SHA256SUMS_URL="${RAW_BASE}/strategies/blobs/SHA256SUMS"
 BLOBS_SHA256SUMS_CACHE="/tmp/nfqws-blobs-SHA256SUMS"
 
@@ -765,11 +843,36 @@ _cache_is_fresh() {
   return 1
 }
 
-# Скачать/обновить кэш SHA256SUMS (TTL ~1ч). Не фатально при ошибке сети.
+# Скачать/обновить кэш корневого SHA256SUMS (TTL ~1ч). Используется для списка стратегий и blobs.
+ensure_repo_sha256sums() {
+  local tmp
+  _cache_is_fresh "$REPO_SHA256SUMS_CACHE" 3600 && return 0
+  tmp="${REPO_SHA256SUMS_CACHE}.tmp.$$"
+  if download_file "$REPO_SHA256SUMS_URL" "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$REPO_SHA256SUMS_CACHE"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  [ -s "$REPO_SHA256SUMS_CACHE" ] && return 0
+  return 1
+}
+
+# Скачать/обновить кэш SHA256SUMS для blobs (TTL ~1ч); сначала переиспользуем свежий REPO_SHA256SUMS_CACHE.
 ensure_blobs_sha256sums() {
   local tmp
   _cache_is_fresh "$BLOBS_SHA256SUMS_CACHE" 3600 && return 0
   tmp="${BLOBS_SHA256SUMS_CACHE}.tmp.$$"
+  if _cache_is_fresh "$REPO_SHA256SUMS_CACHE" 3600; then
+    awk '
+      NF >= 2 && $2 ~ /^strategies\/blobs\/[^\/]+\.bin$/ {
+        bn = $2; sub(/^strategies\/blobs\//, "", bn)
+        print $1 "  " bn
+      }
+    ' "$REPO_SHA256SUMS_CACHE" > "$tmp" 2>/dev/null || true
+    if [ -s "$tmp" ] && mv -f "$tmp" "$BLOBS_SHA256SUMS_CACHE"; then
+      return 0
+    fi
+    rm -f "$tmp"
+  fi
   if download_file "$BLOBS_SHA256SUMS_URL" "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$BLOBS_SHA256SUMS_CACHE"; then
     return 0
   fi
@@ -905,34 +1008,33 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="fabdcd0ae4576bed"
+MODULES_BUILD="2c5c4df1a191ccfc"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
-awg c0bf1f69876bfac4039a7ec2dafc4d0427c417faa9765a35eb72b86a5b7abcea
-blobs 530d8593448b237b9047f0989cfe23fd5e5624d610cd75b00fddb7dcb4c12be2
-dns b578d5f31120bd252bd72c5dc6913603a2d886d18d191c8b417913857d82e65f
-dpi-detector 5f4b4a5d9526684bfb6ea7000c0ac64f29e6d5d211bb3ca45ede712dbbb749c3
-hosts 39ad27ea894f085fa0cee572e6b53b27a33d3254789a9518324bce74b145d314
-install 2edddbc5f9fd8fe0a392b63fd450d53b5cdce8081ef342cf205fe9272c41069b
-lists fe7b63594b5dce18a47e6c837214cc9526a6e36e4e0ccdc070694c2f7e391e18
-magitrickle f4644d9a31325a1263320ef0b39df693124e5cb60b7b5df6499b739cdee31163
-service 314a7e94506b21d27d44e711e8f61ef41b561feb35ae393aaf4238cd61fa243a
-strategy 37b9d622c67859d26f5881721176f065869c6eec0a12f635f06d077d0abcae44
-telemt 03a95cd252ecc67df0e1b1441af7452ce941588f04e057a4b258674d7698c3a9
-tgws 23b0ea279569cd3a2bf0d260ff763e18da72660fda8924270039211a5615cbd3
+awg fc955171b0ccf6a84a5b1603215de354b77ccffb9e0d9aba10d91c2b9df85eb2
+blobs 9aa6e26c73671d9db0f8b2accb7a92c2322eed92b0f71680149b4de4b2c12b5b
+dns 4b99fbc6752d7127d6bf17b6aeb74a20d47acf5220b15512f186d1d6a79212cc
+dpi-detector 86ad91ec5a643c7d97c2d0391c898ac2a422ed596cdba646f5cc06327d176f2f
+hosts 41b9c9f17405b5e4c94af0d36bc9e5e134000b09562be6cf27f0fba9f6fe8fa1
+install bc2823acd6981ee244bfbd5fccbea3f135bc880e3f5e2ca4a2be370274abcf3a
+lists 2c81cde24653c4ae66d81cc712c67db12dd45238bfaa69f92b696fb35a48e843
+magitrickle 4a2f80c6421f78e8c919302d62293916d02a613c7e8bd90d5210e1d6e1e5b8d7
+service 5eaf2c14818e8784f46c0cb01b7e47020c27ed9566b0c1bfa76613bc1944e6c0
+strategy 3c2e79acfb1a2201703bc4caf754ab86ae0a01c8c57c50ee6f58c2aea25070fb
+telemt 2e134e93c71b1d36af130eb52f3c8d922c59d8bca61788dbef72dcc731fb5866
+tgws e88a1b51c492501833fb8cabbabc9b2d23e7d6b7ee4e474140f8b70cf135d829
 "
 
 # Зависимости модуля: что должно быть подключено до него.
 module_deps() {
   case "$1" in
-    strategy) printf '%s\n' "install" ;;
-    lists)    printf '%s\n' "install strategy" ;;
-    blobs)    printf '%s\n' "install strategy" ;;
-    dns)      printf '%s\n' "install lists" ;;
-    *)        : ;;
+    blobs) printf '%s\n' "strategy" ;;
+    *)     : ;;
   esac
 }
+
+_MODULES_RESET_DONE=0
 
 _modules_stamp_ok() {
   [ -f "${MODULES_DIR}/.version" ] &&
@@ -940,10 +1042,23 @@ _modules_stamp_ok() {
 }
 
 _modules_reset() {
-  rm -rf "$MODULES_DIR" 2>/dev/null || true
+  local f name
   mkdir -p "$MODULES_DIR" 2>/dev/null || return 1
+  if ! have_sha256; then
+    rm -f "${MODULES_DIR}"/*.sh 2>/dev/null || true
+  else
+    for f in "${MODULES_DIR}"/*.sh; do
+      [ -e "$f" ] || continue
+      name="${f##*/}"; name="${name%.sh}"
+      if [ -z "$(_modules_expected_sha256 "$name" 2>/dev/null || true)" ] || \
+         ! _modules_verify_file "$name" "$f"; then
+        rm -f "$f" 2>/dev/null || true
+      fi
+    done
+  fi
   printf '%s\n' "$MODULES_BUILD" > "${MODULES_DIR}/.version" 2>/dev/null || true
   MODULES_LOADED=" "
+  _MODULES_RESET_DONE=1
 }
 
 _modules_prepare() {
@@ -993,10 +1108,12 @@ module_need() {   # $1 = имя модуля; подключает его и з�
     module_need "$dep" || return 1
   done
   f="${MODULES_DIR}/${name}.sh"
-  if [ -s "$f" ] && _modules_stamp_ok && ! _modules_verify_file "$name" "$f"; then
-    warn "Модуль ${name} в кэше повреждён — перекачиваю"
-    rm -f "$f" 2>/dev/null || true
-    [ -e "$f" ] && { error "Повреждённый модуль ${name} не удалился из кэша"; return 1; }
+  if [ -s "$f" ] && _modules_stamp_ok; then
+    if [ "$_MODULES_RESET_DONE" != "1" ] && ! _modules_verify_file "$name" "$f"; then
+      warn "Модуль ${name} в кэше повреждён — перекачиваю"
+      rm -f "$f" 2>/dev/null || true
+      [ -e "$f" ] && { error "Повреждённый модуль ${name} не удалился из кэша"; return 1; }
+    fi
   fi
   if [ ! -s "$f" ] || ! _modules_stamp_ok; then
     module_fetch "$name" || return 1
@@ -1022,13 +1139,16 @@ ensure_opkg_repo() {
 
 # Бэкенд пакетного менеджера: opkg (Entware, OpenWrt ≤24.10) или apk (OpenWrt 25.x)
 pkg_backend() {
-  if command -v opkg >/dev/null 2>&1; then
-    echo "opkg"
-  elif command -v apk >/dev/null 2>&1; then
-    echo "apk"
-  else
-    echo "none"
+  if [ -z "${PKG_BACKEND:-}" ]; then
+    if command -v opkg >/dev/null 2>&1; then
+      PKG_BACKEND="opkg"
+    elif command -v apk >/dev/null 2>&1; then
+      PKG_BACKEND="apk"
+    else
+      PKG_BACKEND="none"
+    fi
   fi
+  printf '%s\n' "$PKG_BACKEND"
 }
 
 pkg_update() {
@@ -1040,6 +1160,7 @@ pkg_update() {
 }
 
 pkg_install() {
+  OPKG_CACHE_DIRTY=1
   if [ "$(pkg_backend)" = "apk" ]; then
     apk --update-cache add "$@"
   else
@@ -1049,6 +1170,7 @@ pkg_install() {
 
 # Установка локального файла пакета (.ipk / .apk)
 pkg_install_file() {
+  OPKG_CACHE_DIRTY=1
   if [ "$(pkg_backend)" = "apk" ]; then
     apk add --allow-untrusted "$@"
   else
@@ -1062,6 +1184,7 @@ get_lan_ip() {
 }
 
 pkg_remove() {
+  OPKG_CACHE_DIRTY=1
   if [ "$(pkg_backend)" = "apk" ]; then
     # apk del не знает --autoremove (зависимости чистит сам) — фильтруем
     local args="" a
@@ -1141,6 +1264,84 @@ _sed_inplace_atomic() {
     rm -f "$tmp"
     return 1
   fi
+}
+
+# Прочитать KEY=val из конфига (снимает кавычки, \r и хвостовой комментарий)
+_conf_get_kv() {
+  local file="$1" key="$2"
+  [ -r "$file" ] || return 0
+  _KV_K="$key" awk '
+    BEGIN { k = ENVIRON["_KV_K"]; sq = sprintf("%c", 39) }
+    $0 ~ ("^[[:space:]]*" k "=") {
+      v = $0
+      sub(/\r$/, "", v)
+      sub("^[[:space:]]*" k "=", "", v)
+      if (substr(v, 1, 1) == "\"") {
+        v = substr(v, 2)
+        sub(/"([[:space:]]*(#.*)?)?$/, "", v)
+      } else if (substr(v, 1, 1) == sq) {
+        v = substr(v, 2)
+        sub(sq "([[:space:]]*(#.*)?)?$", "", v)
+      } else {
+        sub(/^[[:space:]]*#.*$/, "", v)
+        sub(/[[:space:]]+#.*$/, "", v)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      }
+      print v
+      exit
+    }
+  ' "$file" 2>/dev/null
+}
+
+# Единая атомарная запись KEY=VAL в conf:
+# $1=file $2=key $3=val [$4=pos: append|prepend|after:KEY] [$5=quote] [$6=comment] [$7=chmod]
+_conf_set_kv() {
+  local file="$1" key="$2" val="$3" pos="${4:-append}" quote="${5:-}" comment="${6:-}" mode="${7:-}"
+  local tmp="${file}.tmp.$$" after_key=""
+  [ -f "$file" ] || return 1
+  case "$pos" in
+    after:*) after_key="${pos#after:}" ;;
+  esac
+  if ! _KV_K="$key" _KV_V="$val" _KV_Q="$quote" _KV_C="$comment" \
+       _KV_POS="$pos" _KV_AFTER="$after_key" \
+       awk '
+         BEGIN {
+           k = ENVIRON["_KV_K"]; v = ENVIRON["_KV_V"]; q = ENVIRON["_KV_Q"]
+           c = ENVIRON["_KV_C"]; pos = ENVIRON["_KV_POS"]; ak = ENVIRON["_KV_AFTER"]
+           newline = k "=" q v q c
+           done = 0; lines = 0; ak_idx = 0
+         }
+         {
+           line = $0; sub(/\r$/, "", line)
+           if (!done && line ~ ("^[[:space:]]*" k "=")) {
+             line = newline
+             done = 1
+           }
+           buf[++lines] = line
+           if (ak != "" && !ak_idx && line ~ ("^[[:space:]]*" ak "=")) ak_idx = lines
+         }
+         END {
+           if (done) {
+             for (i = 1; i <= lines; i++) print buf[i]
+           } else if (ak_idx > 0) {
+             for (i = 1; i <= ak_idx; i++) print buf[i]
+             print newline
+             for (i = ak_idx + 1; i <= lines; i++) print buf[i]
+           } else if (pos == "prepend" || pos ~ /^after:/) {
+             print newline
+             for (i = 1; i <= lines; i++) print buf[i]
+           } else {
+             for (i = 1; i <= lines; i++) print buf[i]
+             print newline
+           }
+         }
+       ' "$file" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  [ -n "$mode" ] && { chmod "$mode" "$tmp" 2>/dev/null || true; }
+  mv -f "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  return 0
 }
 
 # Нормализация сырого идентификатора → ARCH (mipsel|mips|aarch64|armv7|x86_64|x86).
@@ -1336,6 +1537,7 @@ refresh_opkg_cache() {
       for (i = 2; i <= n; i++) name = name "-" seg[i]
       if (name != "" && ver != "") print name " - " ver
     }') || OPKG_INSTALLED_CACHE=""
+    OPKG_CACHE_DIRTY=0
     return 0
   fi
   local status="$STATUS_FILE"
@@ -1343,6 +1545,7 @@ refresh_opkg_cache() {
   [ -r "$status" ] || status="/var/lib/opkg/status"
   if [ ! -r "$status" ]; then
     OPKG_INSTALLED_CACHE=""
+    OPKG_CACHE_DIRTY=0
     return 0
   fi
   OPKG_INSTALLED_CACHE=$(awk '
@@ -1369,6 +1572,7 @@ refresh_opkg_cache() {
     /^$/ { flush() }
     END { flush() }
   ' "$status" 2>/dev/null) || OPKG_INSTALLED_CACHE=""
+  OPKG_CACHE_DIRTY=0
 }
 
 refresh_proc_cache() {
@@ -1396,19 +1600,24 @@ EOF
 }
 
 port_is_open() {
-  local port="$1" ok=1 hex_port
+  local port="$1" ok=1 hex_port files=""
   if [ "$port" = "90" ] && [ -n "$PORT90_CACHE" ]; then
     [ "$PORT90_CACHE" = "1" ]
     return $?
   fi
-  if command -v netstat >/dev/null 2>&1; then
+  if [ -r /proc/net/tcp ] || [ -r /proc/net/tcp6 ]; then
+    hex_port=$(printf '%04X' "$port")
+    [ -r /proc/net/tcp ] && files="/proc/net/tcp"
+    [ -r /proc/net/tcp6 ] && files="${files}${files:+ }/proc/net/tcp6"
+    # shellcheck disable=SC2086
+    awk -v hp=":${hex_port}" '
+      NR > 1 && $4 == "0A" && index($2, hp) == (length($2) - length(hp) + 1) { found=1; exit }
+      END { exit (found ? 0 : 1) }
+    ' $files 2>/dev/null && ok=0
+  elif command -v netstat >/dev/null 2>&1; then
     netstat -lnt 2>/dev/null | grep -qE "[.:]${port}[[:space:]]" && ok=0
   elif command -v ss >/dev/null 2>&1; then
     ss -lnt 2>/dev/null | grep -qE "[.:]${port}[[:space:]]" && ok=0
-  elif [ -r /proc/net/tcp ] || [ -r /proc/net/tcp6 ]; then
-    hex_port=$(printf '%04X' "$port")
-    { grep -q ":${hex_port} " /proc/net/tcp 2>/dev/null || \
-      grep -q ":${hex_port} " /proc/net/tcp6 2>/dev/null; } && ok=0
   fi
   if [ "$port" = "90" ]; then
     if [ "$ok" -eq 0 ]; then PORT90_CACHE=1; else PORT90_CACHE=0; fi
@@ -1452,10 +1661,11 @@ service_is_up() {
 # Метки ⭡: ключи UPD_CACHE = nfqws-keenetic|nfqws2-keenetic|nfqws-keenetic-web|
 #   tg-ws-proxy-rs|dpi-detector (см. upd_check_bg).
 show_installed() {
-  local out web_up=0 awg_up=0
-  local extras="" rs_ver dpi_ver _awg_ver _tm_ver
+  local out web_up=0 awg_up=0 with_legend=0
+  local extras="" rs_ver dpi_ver _dpi_bin _awg_ver _tm_ver
+  [ "${1:-}" = "--with-legend" ] && with_legend=1
   PORT90_CACHE=""
-  refresh_opkg_cache
+  [ "${OPKG_CACHE_DIRTY:-1}" = "1" ] && refresh_opkg_cache
   refresh_proc_cache
 
   echo
@@ -1463,7 +1673,7 @@ show_installed() {
 
   # port 90 / awg — один раз
   port_is_open 90 && web_up=1
-  service_is_up awg && awg_up=1
+  service_is_up && awg_up=1
 
   # Внешние tool-версии (не из opkg) — до awk
   if [ -x "${TG_WS_PROXY_RS_BIN:-/usr/bin/tg-ws-proxy-rs}" ]; then
@@ -1471,8 +1681,10 @@ show_installed() {
     extras="${extras}tool|tg-ws-proxy-rs|${rs_ver:-ok}|tg-ws-proxy-rs
 "
   fi
-  if [ -x "$(dpi_detector_bin)" ] || command -v dpi-detector >/dev/null 2>&1; then
-    dpi_ver=$(dpi_detector_version 2>/dev/null) || dpi_ver="ok"
+  _dpi_bin=$(dpi_detector_bin)
+  if [ -x "$_dpi_bin" ]; then
+    dpi_ver=$("$_dpi_bin" --version 2>/dev/null | head -1 | \
+      sed -n 's/.*dpi-detector[[:space:]]\+\([^[:space:]]*\).*/\1/p') || dpi_ver="ok"
     extras="${extras}tool|dpi-detector|${dpi_ver:-ok}|
 "
   fi
@@ -1487,7 +1699,7 @@ show_installed() {
   if [ -d /sys/module/amneziawg ] || command -v awg >/dev/null 2>&1; then
     _awg_ver=""
     if [ -r /sys/module/amneziawg/version ]; then
-      _awg_ver=$(cat /sys/module/amneziawg/version 2>/dev/null | tr -d '\r\n')
+      _awg_ver=$(tr -d '\r\n' < /sys/module/amneziawg/version 2>/dev/null)
     fi
     extras="${extras}tool|amneziawg|${_awg_ver:-ok}|amneziawg
 "
@@ -1510,6 +1722,7 @@ show_installed() {
 
   out=$(
     WEB_UP="$web_up" AWG_UP="$awg_up" \
+    WITH_LEGEND="$with_legend" MENU_VER="$SCRIPT_VERSION" LBL_UPD_LEGEND="$LBL_UPD_LEGEND" \
     G="$GREEN" N="$NC" R="${RUN_MARK}" U="${UPD_MARK}" D="$DIM" \
     awk -v none="$LBL_NONE" '
     function ver_norm(v) {
@@ -1546,7 +1759,11 @@ show_installed() {
     function mark_upd(pkg, localv,   rem) {
       rem = remote[pkg]
       if (rem == "" || localv == "" || rem == localv) return ""
-      if (ver_gt(rem, localv)) return U G rem N
+      if (ver_gt(rem, localv)) {
+        legend_cnt++
+        legend_out = legend_out sprintf("\n  %s  %s → %s%s%s", D, pkg, G, rem, N)
+        return U G rem N
+      }
       return ""
     }
     function proc_has(s) { return PROC ~ ("(^|[[:space:]/])" s "([[:space:]]|$)") }
@@ -1554,10 +1771,15 @@ show_installed() {
     BEGIN {
       section = "opkg"
       shown = 0
+      legend_cnt = 0
+      legend_out = ""
       G = ENVIRON["G"]; N = ENVIRON["N"]; R = ENVIRON["R"]
       U = ENVIRON["U"]; D = ENVIRON["D"]
       WEB_UP = ENVIRON["WEB_UP"] + 0
       AWG_UP = ENVIRON["AWG_UP"] + 0
+      WITH_LEGEND = ENVIRON["WITH_LEGEND"] + 0
+      MENU_VER = ENVIRON["MENU_VER"]
+      LBL_UPD_LEGEND = ENVIRON["LBL_UPD_LEGEND"]
     }
     /^---PROC---$/ { section = "proc"; next }
     /^---UPD---$/  { section = "upd";  next }
@@ -1595,6 +1817,11 @@ show_installed() {
       next
     }
     END {
+      if (WITH_LEGEND && ("menu" in remote) && MENU_VER != "" && ver_gt(remote["menu"], MENU_VER)) {
+        legend_cnt++
+        legend_out = sprintf("\n  %s  menu → %s%s%s", D, G, remote["menu"], N)
+      }
+
       # --- основные opkg-пакеты ---
       if ("nfqws-keenetic" in opkg) {
         m = mark_run(proc_has("nfqws")) mark_upd("nfqws-keenetic", opkg["nfqws-keenetic"])
@@ -1655,6 +1882,9 @@ show_installed() {
       }
 
       if (shown == 0) printf "  %s%s%s\n", D, none, N
+      if (WITH_LEGEND && legend_cnt > 0) {
+        printf "\n  %s%s%s%s", D, LBL_UPD_LEGEND, N, legend_out
+      }
     }
     ' <<EOF
 $OPKG_INSTALLED_CACHE
@@ -1712,9 +1942,53 @@ nfqws_lists_dir() {
   esac
 }
 
-# Версия из raw VERSION (fetch_url → зеркала jsDelivr/ghproxy)
+# Выбор активной установленной версии (ставит HAS_NFQWS1/2; при согласии лениво грузит install)
+need_nfqws_installed() {
+  local has1=0 has2=0
+  is_installed "nfqws-keenetic"  && has1=1
+  is_installed "nfqws2-keenetic" && has2=1
+  if [ "$has1" -eq 0 ] && [ "$has2" -eq 0 ]; then
+    warn "Ни одна версия NFQWS не установлена."
+    if confirm_yes "Перейти к установке?"; then
+      module_need install && menu_install_nfqws
+    fi
+    return 1
+  fi
+  HAS_NFQWS1=$has1
+  HAS_NFQWS2=$has2
+  return 0
+}
+
+# $1 = allow_both (1|0). Ставит NFQWS_VER = 1|2|both
+pick_nfqws_ver() {
+  local allow_both="${1:-0}" c
+  if [ "$HAS_NFQWS1" -eq 1 ] && [ "$HAS_NFQWS2" -eq 1 ]; then
+    echo
+    echo "Установлены обе версии."
+    echo "  1) nfqws-keenetic  (v1)"
+    echo "  2) nfqws2-keenetic (v2)"
+    [ "$allow_both" = "1" ] && echo "  a) Обе"
+    ask "${LBL_YOUR_CHOICE} [0]: "
+    read_menu c || return 1
+    case "$c" in
+      1) NFQWS_VER=1 ;;
+      2) NFQWS_VER=2 ;;
+      a|A|а|А)
+        [ "$allow_both" = "1" ] || return 1
+        NFQWS_VER=both
+        ;;
+      *) return 1 ;;
+    esac
+  elif [ "$HAS_NFQWS1" -eq 1 ]; then
+    NFQWS_VER=1
+  else
+    NFQWS_VER=2
+  fi
+  return 0
+}
+
+# Версия из raw VERSION (быстрые jsDelivr → ghproxy)
 fetch_pkg_version_file() {
-  # Только быстрые зеркала, короткие таймауты (без долгого GitHub)
   local repo="$1" ver url _c _m _w
   _c="$CURL_CONNECT_TIMEOUT"; _m="$CURL_MAX_TIME"; _w="$WGET_TIMEOUT"
   CURL_CONNECT_TIMEOUT=4
@@ -1722,9 +1996,9 @@ fetch_pkg_version_file() {
   WGET_TIMEOUT=10
   ver=""
   for url in \
-    "https://ghproxy.net/https://raw.githubusercontent.com/${repo}/master/VERSION" \
+    "https://fastly.jsdelivr.net/gh/${repo}@master/VERSION" \
     "https://cdn.jsdelivr.net/gh/${repo}@master/VERSION" \
-    "https://fastly.jsdelivr.net/gh/${repo}@master/VERSION"
+    "https://ghproxy.net/https://raw.githubusercontent.com/${repo}/master/VERSION"
   do
     ver=$(_http_get_stdout "$url" 2>/dev/null | tr -d ' \t\r\n' | head -1)
     [ -n "$ver" ] && break
@@ -1776,6 +2050,7 @@ conf_has_rkn_hostlist() {
 inject_rkn_into_mode_list() {
   local ver="$1" conf="${2:-}" skip_backup="${3:-0}"
   local hostlist_arg exclude_arg user_list tmp_conf mode_ok=0
+  _RKN_CONF_CHANGED=0
 
   hostlist_arg=$(rkn_hostlist_arg "$ver") || return 1
   exclude_arg=$(rkn_hostlist_exclude_arg "$ver") || return 1
@@ -1802,17 +2077,19 @@ inject_rkn_into_mode_list() {
       /^[[:space:]]*MODE_LIST=/ && !done {
         line=$0
         sub(/\r$/, "", line)
-        # MODE_LIST="content"  → MODE_LIST="content arg"  (или пустые кавычки)
-        if (match(line, /^[[:space:]]*MODE_LIST="/)) {
-          prefix = substr(line, 1, RSTART+RLENGTH-1)  # включая открывающую "
+        # MODE_LIST="content" / MODE_LIST=\047content\047 → ... content arg"
+        if (match(line, /^[[:space:]]*MODE_LIST=["\047]/)) {
+          prefix = substr(line, 1, RSTART+RLENGTH-1)
+          q = substr(line, RSTART+RLENGTH-1, 1)
           rest = substr(line, RSTART+RLENGTH)
-          if (match(rest, /"/)) {
-            content = substr(rest, 1, RSTART-1)
+          if (index(rest, q) > 0) {
+            qpos = index(rest, q)
+            content = substr(rest, 1, qpos-1)
             gsub(/[ \t]+$/, "", content)
             if (content == "")
-              print prefix arg "\""
+              print prefix arg q
             else
-              print prefix content " " arg "\""
+              print prefix content " " arg q
           } else {
             print line " " arg
           }
@@ -1826,6 +2103,7 @@ inject_rkn_into_mode_list() {
     ' "$conf" > "$tmp_conf" && mv "$tmp_conf" "$conf"
     if grep -qF -- "$hostlist_arg" "$conf" 2>/dev/null; then
       info "В MODE_LIST добавлено: $hostlist_arg"
+      _RKN_CONF_CHANGED=1
       mode_ok=1
     else
       warn "Не удалось изменить MODE_LIST автоматически — добавьте вручную:"
@@ -1837,22 +2115,23 @@ inject_rkn_into_mode_list() {
     [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
     printf '\nMODE_LIST="--hostlist=%s %s"\n' "$user_list" "$hostlist_arg" >> "$conf"
     info "MODE_LIST создан с user.list и rkn.list"
+    _RKN_CONF_CHANGED=1
     mode_ok=1
   fi
 
-  # --- 2) CUSTOM: --hostlist-exclude=.../rkn.list перед --ipset=.../ipset.list или $FLOWSEAL_IPSET_ARGS ---
-  # Работаем строго внутри NFQWS_ARGS_CUSTOM="...", по 1 exclude на профиль (--new). Идемпотентно.
+  # --- 2) CUSTOM: --hostlist-exclude=.../rkn.list перед --ipset=.../ipset.list ---
+  # Работаем строго внутри NFQWS_ARGS_CUSTOM="...|\047...\047", по 1 exclude на профиль (--new). Идемпотентно.
   tmp_conf="/tmp/nfqws-rkn-ex-$$.conf"
   if awk -v rkn_ex="$exclude_arg" '
     function add_ex(s) {
       if (index(s, rkn_ex) > 0) { profile_has_rkn=1; return s }
-      if (profile_has_rkn || s ~ /ipset-exclude/ || s ~ /ipset_exclude/) return s
-      if (match(s, /--ipset=\/[^[:space:]"]*\/ipset\.list/)) {
+      if (profile_has_rkn) return s
+      if (match(s, /(^|[[:space:]])--ipset=\/[^[:space:]\047"]*\/ipset\.list/)) {
         profile_has_rkn=1
-        return substr(s, 1, RSTART-1) rkn_ex " " substr(s, RSTART)
-      }
-      if (match(s, /\$FLOWSEAL_IPSET_ARGS/)) {
-        profile_has_rkn=1
+        # сохранить пробел перед --ipset, если он попал в match
+        if (substr(s, RSTART, 1) ~ /[[:space:]]/) {
+          return substr(s, 1, RSTART) rkn_ex " " substr(s, RSTART+1)
+        }
         return substr(s, 1, RSTART-1) rkn_ex " " substr(s, RSTART)
       }
       return s
@@ -1868,38 +2147,44 @@ inject_rkn_into_mode_list() {
       }
       return out add_ex(body)
     }
-    BEGIN { in_custom=0; profile_has_rkn=0 }
+    BEGIN { in_custom=0; profile_has_rkn=0; qchar="\"" }
     {
       line=$0
       sub(/\r$/, "", line)
 
-      if (match(line, /^[[:space:]]*NFQWS_ARGS_CUSTOM="/)) {
+      # комментарии — без изменений (иначе «голый» exclude рядом с # --ipset)
+      if (line ~ /^[[:space:]]*#/) { print line; next }
+
+      if (!in_custom && match(line, /^[[:space:]]*NFQWS_ARGS_CUSTOM=["\047]/)) {
         in_custom=1
         profile_has_rkn=0
-        pfx = substr(line, 1, RLENGTH)
-        rest = substr(line, RLENGTH+1)
+        qchar = substr(line, RSTART+RLENGTH-1, 1)
+        pfx = substr(line, 1, RSTART+RLENGTH-1)
+        rest = substr(line, RSTART+RLENGTH)
         print pfx proc_inline(rest)
-        if (rest ~ /"[[:space:]]*$/) in_custom=0
+        if (rest ~ (qchar "[[:space:]]*$")) in_custom=0
         next
       }
 
       if (in_custom) {
-        if (line ~ /^[[:space:]]*--new([[:space:]]|$)/) {
-          print proc_inline(line)
-        } else if (line ~ /(^|[[:space:]])--new([[:space:]]|$)/) {
+        if (line ~ /(^|[[:space:]])--new([[:space:]]|$)/) {
           print proc_inline(line)
         } else {
           if (index(line, rkn_ex) > 0) profile_has_rkn=1
-          if (!profile_has_rkn && line !~ /ipset-exclude/ && line !~ /ipset_exclude/ &&
-              (line ~ /--ipset=\/[^[:space:]"]*\/ipset\.list/ || line ~ /\$FLOWSEAL_IPSET_ARGS/)) {
-            indent=line
-            sub(/[^ \t].*/, "", indent)
-            print indent rkn_ex
-            profile_has_rkn=1
+          if (!profile_has_rkn && line ~ /(^|[[:space:]])--ipset=\/[^[:space:]\047"]*\/ipset\.list/) {
+            if (line ~ /ipset-exclude|ipset_exclude/) {
+              line = add_ex(line)
+            } else {
+              indent=line
+              sub(/[^ \t].*/, "", indent)
+              if (indent == "") indent="                   "
+              print indent rkn_ex
+              profile_has_rkn=1
+            }
           }
           print line
         }
-        if (line ~ /"[[:space:]]*$/) in_custom=0
+        if (line ~ (qchar "[[:space:]]*$")) in_custom=0
         next
       }
 
@@ -1916,6 +2201,7 @@ inject_rkn_into_mode_list() {
     else
       [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
       mv "$tmp_conf" "$conf"
+      _RKN_CONF_CHANGED=1
       info "В CUSTOM добавлен $exclude_arg (IP-профили)"
     fi
   else
@@ -2049,7 +2335,7 @@ _dpi_detector_promote() {
   return 1
 }
 
-is_tg_ws_proxy_rs_installed() { [ -x "$TG_WS_PROXY_RS_BIN" ]; }
+is_tg_ws_proxy_rs_installed() { [ -x "${TG_WS_PROXY_RS_BIN:-/usr/bin/tg-ws-proxy-rs}" ]; }
 
 tg_ws_proxy_rs_version() {
   "$TG_WS_PROXY_RS_BIN" --version 2>/dev/null | head -1 | \
@@ -2067,13 +2353,8 @@ is_dpi_detector_installed() {
 
 dpi_detector_version() {
   local bin
-  if [ -x "$(dpi_detector_bin)" ]; then
-    bin=$(dpi_detector_bin)
-  elif command -v dpi-detector >/dev/null 2>&1; then
-    bin=$(command -v dpi-detector)
-  else
-    return 1
-  fi
+  bin=$(dpi_detector_bin)
+  [ -x "$bin" ] || return 1
   "$bin" --version 2>/dev/null | head -1 | \
     sed -n 's/.*dpi-detector[[:space:]]\+\([^[:space:]]*\).*/\1/p'
 }
@@ -2138,7 +2419,7 @@ menu_remove() {
   echo "  [0] ${LBL_BACK_ITEM}"
   echo
   ask "${LBL_YOUR_CHOICE} [0]: "
-  read -r choice
+  read_menu choice || return 0
 
   case "$choice" in
     0|"") return ;;
@@ -2195,7 +2476,7 @@ menu_service() {
     echo "      0. ${LBL_BACK_ITEM}"
     echo
     ask "${LBL_YOUR_CHOICE} [0]: "
-    read -r schoice
+    read_menu schoice || return 0
     case "$schoice" in
       1) module_need service || return 0; service_upx_compress || true ;;
       2) module_need service || return 0; service_mirror_menu || true ;;
@@ -2220,39 +2501,28 @@ menu_service() {
 # исчезает сразу и перепроверка для этого не нужна.
 UPD_CACHE="${RUNTIME_CACHE_DIR}/updates.cache"
 
-# Версия скрипта меню: первые 2 КБ файла через зеркала — 200 КБ тянуть незачем.
+# Версия с сервера в stdout (curl стримит Range без tmp-файла)
 upd_menu_version() {
-  local url alt tmp ver
+  local url alt ver
   url="${RAW_BASE}/nfqws-menu.sh"
-  tmp="/tmp/nfqws-menu-upd-$$"
-  if command -v curl >/dev/null 2>&1; then
-    for alt in $(github_alt_urls "$url"); do
-      curl -fsS -m 8 -r 0-2047 "$alt" -o "$tmp" 2>/dev/null || continue
-      ver=$(extract_script_version "$tmp") || ver=""
-      if [ -n "$ver" ]; then
-        rm -f "$tmp"
-        printf '%s' "$ver"
-        return 0
-      fi
-    done
-  else
-    # Fallback если curl не установлен: читаем заголовки скрипта через HTTP-стек меню
-    for alt in $(github_alt_urls "$url"); do
+  http_client_probe >/dev/null 2>&1 || return 1
+  for alt in $(github_alt_urls "$url"); do
+    if [ "$HTTP_CLIENT" = "curl" ]; then
+      ver=$(curl -fsS -m 8 -r 0-2047 "$alt" 2>/dev/null | extract_script_version -) || ver=""
+    else
       ver=$(_http_get_stdout "$alt" 2>/dev/null | head -n 30 | extract_script_version -) || ver=""
-      if [ -n "$ver" ]; then
-        rm -f "$tmp"
-        printf '%s' "$ver"
-        return 0
-      fi
-    done
-  fi
-  rm -f "$tmp"
+    fi
+    if [ -n "$ver" ]; then
+      printf '%s' "$ver"
+      return 0
+    fi
+  done
   return 1
 }
 
 # Извлечь тег из GitHub Releases API (работает и с curl, и через _http_get_stdout/wget).
 _upd_fetch_release_tag_api() {   # $1 = api_url
-  local url alt json tag
+  local alt json tag
   for alt in $(github_alt_urls "$1"); do
     if command -v curl >/dev/null 2>&1; then
       json=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' "$alt" 2>/dev/null) || json=""
@@ -2290,32 +2560,49 @@ upd_release_tag_any() {   # $1 = owner/repo
   _upd_fetch_release_tag_api "https://api.github.com/repos/$1/releases?per_page=1"
 }
 
-# Версии с сервера в кэш (работает в фоне). Проверяются только установленные
-# пакеты: у остальных сравнивать не с чем.
+# Версии с сервера в кэш (параллельно в фоне). Проверяются только установленные.
 upd_check_bg() {
-  local tmp="${UPD_CACHE}.tmp.$$" ver pair
+  local tmp="${UPD_CACHE}.tmp.$$" pids="" pid pair pkg repo f ver
   mkdir -p "$RUNTIME_CACHE_DIR" 2>/dev/null || true
   : > "$tmp" || return 1
-  ver=$(upd_menu_version 2>/dev/null) || ver=""
-  [ -n "$ver" ] && printf 'menu %s\n' "$ver" >> "$tmp"
+  trap 'for _p in $pids; do kill "$_p" 2>/dev/null || true; done; rm -f "$tmp" "${tmp}".* 2>/dev/null || true; exit 0' TERM HUP INT
+
+  ( ver=$(upd_menu_version 2>/dev/null) || ver=""
+    [ -n "$ver" ] && printf 'menu %s\n' "$ver" > "${tmp}.menu" ) &
+  pids="$pids $!"
+
   for pair in \
     nfqws-keenetic:nfqws/nfqws-keenetic \
     nfqws2-keenetic:nfqws/nfqws2-keenetic \
     nfqws-keenetic-web:nfqws/nfqws-keenetic-web
   do
-    is_installed "${pair%%:*}" || continue
-    ver=$(fetch_pkg_version_file "${pair#*:}" 2>/dev/null) || ver=""
-    [ -n "$ver" ] && printf '%s %s\n' "${pair%%:*}" "$ver" >> "$tmp"
+    pkg="${pair%%:*}"; repo="${pair#*:}"
+    is_installed "$pkg" || continue
+    ( ver=$(fetch_pkg_version_file "$repo" 2>/dev/null) || ver=""
+      [ -n "$ver" ] && printf '%s %s\n' "$pkg" "$ver" > "${tmp}.${pkg}" ) &
+    pids="$pids $!"
   done
+
   if is_tg_ws_proxy_rs_installed; then
-    ver=$(upd_release_tag "valnesfjord/tg-ws-proxy-rs" 2>/dev/null) || ver=""
-    [ -n "$ver" ] && printf 'tg-ws-proxy-rs %s\n' "$ver" >> "$tmp"
+    ( ver=$(upd_release_tag "valnesfjord/tg-ws-proxy-rs" 2>/dev/null) || ver=""
+      [ -n "$ver" ] && printf 'tg-ws-proxy-rs %s\n' "$ver" > "${tmp}.tgws" ) &
+    pids="$pids $!"
   fi
   if is_dpi_detector_installed; then
     # все релизы dpi-detector — pre-release; /releases/latest их не видит
-    ver=$(upd_release_tag_any "Runnin4ik/dpi-detector" 2>/dev/null) || ver=""
-    [ -n "$ver" ] && printf 'dpi-detector %s\n' "$ver" >> "$tmp"
+    ( ver=$(upd_release_tag_any "Runnin4ik/dpi-detector" 2>/dev/null) || ver=""
+      [ -n "$ver" ] && printf 'dpi-detector %s\n' "$ver" > "${tmp}.dpi" ) &
+    pids="$pids $!"
   fi
+
+  for pid in $pids; do
+    wait "$pid" 2>/dev/null || true
+  done
+  for f in "${tmp}".*; do
+    [ -s "$f" ] && cat "$f" >> "$tmp" 2>/dev/null || true
+  done
+  rm -f "${tmp}".* 2>/dev/null || true
+  trap - TERM HUP INT
   # Время проверки пишется всегда: иначе неудачный прогон повторялся бы на
   # каждом входе в меню.
   printf 'checked %s\n' "$(date +%s)" >> "$tmp"
@@ -2367,28 +2654,49 @@ _menu_kill_pid() {
   kill -KILL "$p" 2>/dev/null || true
 }
 
-# Убить другие копии меню (в т.ч. после обрыва сессии).
+_menu_cleanup_orphan_pid() {
+  local p="$1"
+  _menu_is_menu_pid "$p" || return 0
+  warn "Лишний процесс меню (PID $p) — завершаем..."
+  _menu_kill_pid "$p"
+  rm -f /tmp/nfqws-*."$p" /tmp/nfqws-*-"$p" /tmp/nfqws-*."$p".* /tmp/nfqws-*-"$p".* 2>/dev/null || true
+}
+
+# Убить другие копии меню (1 проход ps w | awk вместо 100+ tr по /proc/*/cmdline).
 ensure_single_instance() {
-  local old p
-  old=$(cat "$MENU_PIDFILE" 2>/dev/null | tr -d ' \t\r\n')
+  local old p candidates ps_out
+  old=""
+  [ -r "$MENU_PIDFILE" ] && IFS= read -r old < "$MENU_PIDFILE" 2>/dev/null || true
+  old=$(printf '%s' "$old" | tr -d ' \t\r\n')
   if [ -n "$old" ] && [ "$old" != "$$" ] && [ "$old" != "$PPID" ] && kill -0 "$old" 2>/dev/null; then
     if _menu_is_menu_pid "$old"; then
       warn "Предыдущее меню (PID $old) — завершаем..."
       _menu_kill_pid "$old"
     fi
   fi
-  # Доп. проход: любые nfqws-menu кроме нас (и нашего родителя)
-  for p in /proc/[0-9]*; do
-    [ -r "$p/cmdline" ] || continue
-    p=${p#/proc/}
-    [ "$p" = "$$" ] && continue
-    [ "$p" = "$PPID" ] && continue
-    _menu_is_menu_pid "$p" || continue
-    warn "Лишний процесс меню (PID $p) — завершаем..."
-    _menu_kill_pid "$p"
-    rm -f /tmp/nfqws-*."$p" /tmp/nfqws-*-"$p" /tmp/nfqws-*."$p".* /tmp/nfqws-*-"$p".* 2>/dev/null || true
-  done
-  mkdir -p "$(dirname "$MENU_PIDFILE")" 2>/dev/null || true
+  ps_out=$(ps w 2>/dev/null || ps 2>/dev/null || true)
+  if [ -n "$ps_out" ]; then
+    candidates=$(printf '%s\n' "$ps_out" | awk -v self="$$" -v pp="$PPID" '
+      $1 ~ /^[0-9]+$/ && $1 != self && $1 != pp &&
+      ($0 ~ /nfqws-menu\.sh/ || $0 ~ /(\/usr)?\/bin\/menu([[:space:]]|$)/) {
+        print $1
+      }
+    ')
+    for p in $candidates; do
+      _menu_cleanup_orphan_pid "$p"
+    done
+  else
+    for p in /proc/[0-9]*; do
+      [ -r "$p/cmdline" ] || continue
+      p=${p#/proc/}
+      [ "$p" = "$$" ] && continue
+      [ "$p" = "$PPID" ] && continue
+      _menu_cleanup_orphan_pid "$p"
+    done
+  fi
+  case "$MENU_PIDFILE" in
+    */*) mkdir -p "${MENU_PIDFILE%/*}" 2>/dev/null || true ;;
+  esac
   printf '%s\n' "$$" > "$MENU_PIDFILE"
   return 0
 }
@@ -2507,23 +2815,6 @@ upd_mark() {
   return 0
 }
 
-# Подпись к меткам — только если есть обновления; перечисляет пакеты.
-upd_legend() {
-  local key rest remote has=0
-  [ -f "$UPD_CACHE" ] || return 0
-  while read -r key rest; do
-    case "$key" in ''|checked) continue ;; esac
-    [ -n "$(upd_mark "$key")" ] || continue
-    if [ "$has" -eq 0 ]; then
-      printf '  %s%s%s\n' "$DIM" "$LBL_UPD_LEGEND" "$NC"
-      has=1
-    fi
-    remote=$(upd_remote "$key")
-    printf '  %s  %s → %s%s%s\n' "$DIM" "$key" "$GREEN" "$remote" "$NC"
-  done < "$UPD_CACHE"
-  return 0
-}
-
 _check_upd_redraw() {
   [ "$UPD_REDRAW" = 1 ] || return 1
   UPD_REDRAW=0
@@ -2539,14 +2830,19 @@ read_choice() {
   local _var="$1"
   READ_RC=0
   if [ -t 0 ]; then
-    while true; do
+    # Пока фоновая проверка жива — ждём USR1 по 1с, чтобы перерисовать без Enter;
+    # как только завершилась — переходим на блокирующий read (0 пробуждений CPU).
+    while [ -n "${UPD_JOB:-}" ]; do
       _check_upd_redraw && return 1
-      # сессия умерла (SSH drop) — не крутить CPU
       if [ ! -t 0 ]; then
         READ_RC=2
         return 1
       fi
-      # timeout 1 с: 0 = строка введена; иначе таймаут/сигнал → снова цикл
+      if ! kill -0 "$UPD_JOB" 2>/dev/null; then
+        UPD_JOB=""
+        _check_upd_redraw && return 1
+        break
+      fi
       if read -r -t 1 "$_var" 2>/dev/null; then
         return 0
       fi
@@ -2557,7 +2853,7 @@ read_choice() {
       _check_upd_redraw && return 1
     done
   fi
-  # не TTY (pipe/скрипт): обычный блокирующий read
+  # Блокирующий read (нет активного фона / уже завершён / pipe)
   if read_menu "$_var"; then
     return 0
   fi
@@ -2580,7 +2876,7 @@ run_menu_choice() {
     2)  module_need strategy || return 1; menu_strategy || true ;;
     3)  module_need lists || return 1; update_ipset_list || true ;;
     4)  module_need lists || return 1; update_rkn_list || true ;;
-    5)  module_need lists || return 1; menu_dot_doh || true ;;
+    5)  module_need dns || return 1; menu_dot_doh || true ;;
     6)  module_need blobs || return 1; menu_change_fake_blob || true ;;
     7)  module_need hosts || return 1; menu_update_hosts || true ;;
     8)  module_need dns || return 1; menu_dns_manage || true ;;
@@ -2605,7 +2901,9 @@ run_menu_choice() {
 }
 
 main_menu() {
+  detect_os
   ensure_single_instance
+  [ "${OPKG_CACHE_DIRTY:-1}" = "1" ] && refresh_opkg_cache
   upd_start
   local os_tag="OpenWrt" choice rc
   [ "$ROUTER_OS" = "generic" ] && os_tag="Linux"
@@ -2616,8 +2914,7 @@ main_menu() {
     printf '%s\n' "${CYAN}${BOLD}    NFQWS-MENU ($os_tag)  v${SCRIPT_VERSION}$(upd_mark menu)${NC}"
     printf '%s\n' "${CYAN}========================================${NC}"
     detect_arch
-    show_installed
-    upd_legend
+    show_installed --with-legend
     printf '%s\n' "${CYAN}${BOLD}[::]  ${LBL_COMPONENTS}${NC}"
     echo "      1.  $LBL_1"
     echo
@@ -2657,8 +2954,10 @@ main_menu() {
     [ "$rc" = 2 ] && exit 0
     [ "$choice" = "77" ] && continue
 
-    # После внешних установщиков stdin часто «грязный» — чистим перед паузой
+    # После внешних установщиков stdin часто «грязный» — чистим перед паузой;
+    # сбрасываем UPD_REDRAW, чтобы USR1 за время подменю не пролистал вывод.
     drain_stdin
+    UPD_REDRAW=0
     echo
     ask "$LBL_BACK"
     if read_choice _; then
@@ -2775,8 +3074,6 @@ ensure_menu_symlink() {
   ln -sf "$target" "$link" 2>/dev/null || true
 }
 
-ensure_menu_symlink
-
 # Не запускаем интерактивное меню, если скрипт подключён как библиотека (тесты)
 if [ "${NFQWS_MENU_LIB_ONLY:-0}" = "1" ]; then
   return 0 2>/dev/null || exit 0
@@ -2785,12 +3082,7 @@ if [ -n "${BASH_SOURCE:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0 2>/dev/null || exit 0
 fi
 
-if ! command -v opkg >/dev/null 2>&1 && ! command -v apk >/dev/null 2>&1; then
-  error "Пакетный менеджер (opkg/apk) не найден."
-  exit 1
-fi
-
-# Быстрый запуск пункта: menu 14 | menu tgws | menu u | menu S …
+# Быстрый разбор help / неизвестных ключей ДО ensure_menu_symlink и detect_os
 if [ -n "${1:-}" ]; then
   _arg=$(resolve_menu_arg "$1")
   case "$_arg" in
@@ -2804,6 +3096,19 @@ if [ -n "${1:-}" ]; then
       exit 1
       ;;
   esac
+fi
+
+ensure_menu_symlink
+
+if ! command -v opkg >/dev/null 2>&1 && ! command -v apk >/dev/null 2>&1; then
+  error "Пакетный менеджер (opkg/apk) не найден."
+  exit 1
+fi
+
+detect_os
+
+# Быстрый запуск пункта: menu 14 | menu tgws | menu u | menu S …
+if [ -n "${1:-}" ]; then
   ensure_single_instance
   echo
   printf '%s\n' "${CYAN}${BOLD}NFQWS-MENU v${SCRIPT_VERSION}${NC} → $1 ($_arg)"
