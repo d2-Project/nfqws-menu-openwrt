@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=busybox
 
 # Settings
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -6,13 +7,16 @@ CONF_FILE="${SCRIPT_DIR}/as.conf"
 LISTS_DIR="/etc/nfqws2/lists"
 [ -d /opt/etc/nfqws2/lists ] && LISTS_DIR="/opt/etc/nfqws2/lists"
 #DOWNLOAD_URL="https://sw.ext.io/asw/%s?v4"
-DOWNLOAD_URL="https://asn.web2core.workers.dev/%s?v4"
+AS_BASE_URL="https://asn.web2core.workers.dev"
 DOWNLOAD_URL_Z2K="https://raw.githubusercontent.com/necronicle/z2k/refs/heads/z2k-enhanced/files/lists/tcp16_nets.txt"
 DOWNLOAD_URL_FLOWSEAL="https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt"
 
 SUB_IDX="/tmp/sub_as_index.$$.tmp"
 PROV_IDX="/tmp/prov_index.$$.tmp"
-trap 'rm -f "$SUB_IDX" "$PROV_IDX" "${LISTS_DIR}"/*.tmp.$$ "${LISTS_DIR}"/*.new.$$ 2>/dev/null' EXIT INT TERM
+if [ "${AS_LIB_ONLY:-0}" != 1 ]; then
+trap 'rm -f "$SUB_IDX" "$PROV_IDX" "${LISTS_DIR}"/*.tmp.$$ "${LISTS_DIR}"/*.new.$$ "${LISTS_DIR}"/*.part.$$ 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+fi
 
 update_conf_status() {
     local mode="$1" t_prov="${2:-}" t_as="${3:-}" new_val="${4:-}" conf_tmp
@@ -56,7 +60,7 @@ fetch_url() {
     fi
 }
 
-if ! command -v curl >/dev/null 2>&1 && ! command -v uclient-fetch >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+if [ "${AS_LIB_ONLY:-0}" != 1 ] && ! command -v curl >/dev/null 2>&1 && ! command -v uclient-fetch >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     echo "Error: please install curl, uclient-fetch, or wget" >&2
     exit 1
 fi
@@ -69,14 +73,9 @@ if [ -t 1 ]; then
   RED="${ESC}[0;31m"
   GREEN="${ESC}[0;32m"
   YELLOW="${ESC}[0;33m"
-  BLUE="${ESC}[0;34m"
-  CYAN="${ESC}[0;36m"
-  MAGENTA="${ESC}[0;35m"
-  DIM="${ESC}[2m"
   NC="${ESC}[0m"
-  BOLD="${ESC}[1m"
 else
-  RED= GREEN= YELLOW= BLUE= CYAN= MAGENTA= DIM= NC= BOLD=
+  RED='' GREEN='' YELLOW='' NC=''
 fi
 
 # Script header
@@ -92,7 +91,8 @@ draw_header() {
 merge_cidrs() {
     awk '
     BEGIN {
-        for (k = 0; k <= 32; k++) pow2[k] = 2 ^ (32 - k)
+        pow2[32] = 1
+        for (k = 31; k >= 0; k--) pow2[k] = 2 * pow2[k+1]
     }
     function ip2dec(ip,   a) {
         split(ip, a, ".")
@@ -136,32 +136,6 @@ merge_cidrs() {
     '
 }
 
-# Make mask big for optimize
-mask_16() {
-    awk '
-    {
-        split($1, a, "/")
-        ip = a[1]
-        mask = (a[2] != "") ? int(a[2]) : 32
-        split(ip, oct, ".")
-        if (mask > 16) {
-            print oct[1] "." oct[2] ".0.0/16"
-        } else {
-            print $1
-        }
-    }
-    '
-}
-
-# Optional /16 widening (disabled by default to avoid collateral hoster IPs)
-apply_cidr_filter() {
-    if [ "${USE_MASK16:-0}" = "1" ]; then
-        mask_16
-    else
-        cat
-    fi
-}
-
 menu_detail_as() {
     local target_prov="$1" i mark choice target as_name curr_st new_st prov status
 
@@ -185,7 +159,7 @@ menu_detail_as() {
         done < "$CONF_FILE"
 
         echo " --------------------------------------------------"
-        echo "$GREEN""  A) Enable all"$NC"    "$RED"D) Disable all""$NC"
+        echo "$GREEN  A) Enable all$NC    ${RED}D) Disable all$NC"
         echo "  0) Back"
         echo ""
         printf " Enter number AS for On/Off "
@@ -249,7 +223,7 @@ menu_providers() {
         ' idx="$PROV_IDX" "$CONF_FILE"
 
         echo " --------------------------------------------------"
-        echo "$GREEN""  A) Enable all"$NC"    "$RED"D) Disable all""$NC"
+        echo "$GREEN  A) Enable all$NC    ${RED}D) Disable all$NC"
         echo "  0) Menu"
         echo ""
         printf " Enter AS (<number> — Edit, t<number> — On/Off): "
@@ -305,13 +279,13 @@ _as_pause() {
 
 _as_commit_list() {
     local new_file="$1" output_file="$2" ok_prefix="$3" err_msg="$4" ip_count
-    if [ -s "$new_file" ]; then
-        mv -f "$new_file" "$output_file"
+    if [ -s "$new_file" ] && mv -f "$new_file" "$output_file"; then
         ip_count=$(wc -l < "$output_file")
         echo "$GREEN"" [✓] ${ok_prefix}: $(basename "$output_file") ($ip_count cidr)""$NC"
     else
         rm -f "$new_file"
-        echo "$RED"" [X] ${err_msg}""$NC"
+        echo "$RED [X] $err_msg$NC" >&2
+        return 1
     fi
 }
 
@@ -327,7 +301,8 @@ run_download_z2k() {
     echo " Download from Z2K..."
     echo " ------------------------------------------------"
 
-    fetch_url "$DOWNLOAD_URL_Z2K" | awk '
+    fetch_url "$DOWNLOAD_URL_Z2K" > "$output_file.part.$$" || { rm -f "$output_file.part.$$"; return 1; }
+    awk '
       function valid_cidr(s,   a, b, i) {
         if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 0
         split(s, a, "/")
@@ -340,9 +315,9 @@ run_download_z2k() {
         tok = (NF >= 2 && valid_cidr($2)) ? $2 : $1
         if (valid_cidr(tok)) print tok
       }
-    ' > "$temp_file"
-
-    _as_aggregate_cidrs "$temp_file" "$new_file"
+    ' "$output_file.part.$$" > "$temp_file" || return 1
+    rm -f "$output_file.part.$$"
+    _as_aggregate_cidrs "$temp_file" "$new_file" || return 1
     rm -f "$temp_file"
     _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
     _as_pause
@@ -350,21 +325,34 @@ run_download_z2k() {
 
 _as_aggregate_cidrs() {
     local raw_file="$1" out_file="$2"
-    [ -s "$raw_file" ] || return 0
-    grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?' "$raw_file" \
-        | awk '
-            function valid_cidr(s,   a, b, i) {
-                split(s, a, "/")
-                if (a[2] != "" && (int(a[2]) < 0 || int(a[2]) > 32)) return 0
-                split(a[1], b, ".")
-                for (i = 1; i <= 4; i++) if (int(b[i]) > 255) return 0
-                return 1
-            }
-            valid_cidr($0)
-        ' \
-        | apply_cidr_filter \
-        | sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n -u \
-        | merge_cidrs > "$out_file"
+    local normalized="$out_file.norm.tmp.$$" sorted="$out_file.sort.tmp.$$"
+    rm -f "$out_file"
+    [ -s "$raw_file" ] || return 1
+    # Normalize before sorting. Equal IPv4 addresses can have distinct masks.
+    awk -v widen="${USE_MASK16:-0}" '
+      BEGIN { size_by_mask[32]=1; for (k=31;k>=0;k--) size_by_mask[k]=2*size_by_mask[k+1] }
+      {
+        while (match($0, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?/)) {
+          token=substr($0,RSTART,RLENGTH)
+          $0=substr($0,RSTART+RLENGTH)
+          split(token,a,"/")
+          mask=(a[2]=="" ? 32 : int(a[2]))
+          split(a[1],b,".")
+          if (mask>32 || b[1]>255 || b[2]>255 || b[3]>255 || b[4]>255) continue
+          if (widen && mask>16) mask=16
+          size=size_by_mask[mask]
+          ip=int((((b[1]*256+b[2])*256+b[3])*256+b[4])/size)*size
+          printf "%d.%d.%d.%d/%d\n",int(ip/16777216),int(ip/65536)%256,int(ip/256)%256,ip%256,mask
+        }
+      }
+    ' "$raw_file" > "$normalized" &&
+      [ -s "$normalized" ] &&
+      sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n "$normalized" > "$sorted" &&
+      merge_cidrs < "$sorted" > "$out_file" && [ -s "$out_file" ] || {
+        rm -f "$normalized" "$sorted" "$out_file"
+        return 1
+      }
+    rm -f "$normalized" "$sorted"
 }
 
 run_download_flowseal() {
@@ -378,46 +366,51 @@ run_download_flowseal() {
     echo " Download from Flowseal..."
     echo " ------------------------------------------------"
 
-    fetch_url "$DOWNLOAD_URL_FLOWSEAL" > "$temp_file"
-    _as_aggregate_cidrs "$temp_file" "$new_file"
+    fetch_url "$DOWNLOAD_URL_FLOWSEAL" > "$temp_file" && _as_aggregate_cidrs "$temp_file" "$new_file" || return 1
     rm -f "$temp_file"
     _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
     _as_pause
 }
 
 # Download all as
+_as_download_group() {
+    local output="$1" group="$2" as tmp="$1.tmp.$$" part="$1.part.$$" new="$1.new.$$"
+    [ -n "$group" ] || return 1
+    : > "$tmp" || return 1
+    for as in $group; do
+        echo " Download $as..."
+        if ! fetch_url "$AS_BASE_URL/$as?v4" > "$part" ||
+           ! _as_aggregate_cidrs "$part" "$new" ||
+           ! cat "$new" >> "$tmp"; then
+            echo "Incomplete AS $as, old list retained" >&2
+            rm -f "$tmp" "$part" "$new"
+            return 1
+        fi
+    done
+    rm -f "$part"
+    _as_aggregate_cidrs "$tmp" "$new" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    _as_commit_list "$new" "$output" "Done" "Cannot replace $output"
+}
+
 run_download_all_as() {
-    local output_file temp_file new_file all_as_list as
+    local output_file all_as_list
     draw_header
     mkdir -p "$LISTS_DIR"
     output_file="${LISTS_DIR}/ipset_as.list"
-    temp_file="${output_file}.tmp.$$"
-    new_file="${output_file}.new.$$"
-    : > "$temp_file"
 
     echo " Download all AS..."
     echo " ------------------------------------------------"
 
 # Select all providers
-    all_as_list=$(cut -d'=' -f1 "$CONF_FILE" | grep -v '^#' | cut -d':' -f2 | sort -u)
-
-    for as in $all_as_list; do
-        echo " Download - $as..."
-        fetch_url "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
-        echo "" >> "$temp_file"
-    done
-
-    echo ""
-    echo " Optimize ipset list..."
-    _as_aggregate_cidrs "$temp_file" "$new_file"
-    rm -f "$temp_file"
-    _as_commit_list "$new_file" "$output_file" "Done! Full file" "Error: Downloaded file is empty! Old file untouched."
+    all_as_list=$(awk -F'[:=]' '/^[^#[:space:]]+:[^=]+=/ {print $2}' "$CONF_FILE" | sort -u)
+    _as_download_group "$output_file" "$all_as_list" || return 1
     _as_pause
 }
 
 # Download selected as
 run_download_providers() {
-    local active_providers prov output_file temp_file new_file as_list as
+    local active_providers prov output_file as_list
     draw_header
     mkdir -p "$LISTS_DIR"
     echo " Download selected AS..."
@@ -430,22 +423,10 @@ run_download_providers() {
     else
         for prov in $active_providers; do
             output_file="${LISTS_DIR}/ipset_as_${prov}.list"
-            temp_file="${output_file}.tmp.$$"
-            new_file="${output_file}.new.$$"
-            : > "$temp_file"
-
             as_list=$(awk -F'[:=]' -v p="$prov" '$1 == p && $3 == "1" { print $2 }' "$CONF_FILE")
 
             echo " Download: $prov"
-            for as in $as_list; do
-                echo " Download $as..."
-                fetch_url "$(printf "$DOWNLOAD_URL" "$as")" 2>/dev/null >> "$temp_file"
-                echo "" >> "$temp_file"
-            done
-
-            _as_aggregate_cidrs "$temp_file" "$new_file"
-            rm -f "$temp_file"
-            _as_commit_list "$new_file" "$output_file" "Done! File" "Error: No data! Old file untouched."
+            _as_download_group "$output_file" "$as_list" || return 1
             echo ""
         done
     fi
@@ -454,6 +435,7 @@ run_download_providers() {
 }
 
 # Main menu
+[ "${AS_LIB_ONLY:-0}" != 1 ] || return 0
 while true; do
     draw_header
     mask_lbl="OFF (exact CIDR)"

@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/dpi-detector.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/dpi-detector.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 cleanup_dpi_detector_dupes() {
@@ -62,7 +65,8 @@ menu_dpi_detector() {
 }
 
 remove_dpi_detector() {
-  local paths="$(dpi_detector_bin) /usr/bin/dpi-detector /usr/local/bin/dpi-detector /tmp/dpi-detector" f found=0
+  local paths f found=0
+  paths="$(dpi_detector_bin) /usr/bin/dpi-detector /usr/local/bin/dpi-detector /tmp/dpi-detector"
   [ -n "$HOME" ] && paths="$paths $HOME/dpi-detector"
   for f in $paths; do
     [ -f "$f" ] && rm -f "$f" && info "  удалён: $f" && found=1

@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/service.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/service.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # ---------------------------------------------------------------------------
@@ -11,7 +14,8 @@
 remove_backups() {
   local dirs="$CONF_BASE_DIR/nfqws $CONF_BASE_DIR/nfqws2 $CONF_BASE_DIR/nfqws2/lists"
   local d f count=0 found="" nl st_file
-  nl=$(printf '\n')
+  nl='
+'
 
   echo
   info "Поиск резервных копий (.bak.* , *.conf-opkg , *.list-opkg , opkg .bak)..."
@@ -51,7 +55,7 @@ EOF
   if confirm_no "Удалить найденные файлы ($count шт.)?"; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      rm -f "$f" && info "  удалён: $f" || warn "  не удалось: $f"
+      if rm -f "$f"; then info "  удалён: $f"; else warn "  не удалось: $f"; fi
     done <<EOF
 $found
 EOF
@@ -100,7 +104,7 @@ _opkg_quiet() {
 }
 
 opkg_upgrade_all() {
-  local pkgs="" skipped="" dpi_loc="" dpi_rem=""
+  local skipped="" dpi_loc="" dpi_rem=""
   echo
   info "$LBL_U"
   if [ "$(pkg_backend)" = "apk" ]; then
@@ -123,14 +127,24 @@ opkg_upgrade_all() {
       error "opkg update не удался."
       return 1
     fi
-    skipped=$(opkg list-upgradable 2>/dev/null | awk '$1 == "kernel" || $1 ~ /^kmod-/ {print $1}')
-    pkgs=$(opkg list-upgradable 2>/dev/null | awk '$1 != "kernel" && $1 !~ /^kmod-/ {print $1}')
+    local upgrades package
+    upgrades=$(opkg list-upgradable) || return 1
+    set --
+    while read -r package _; do
+      case "$package" in
+        "") continue ;;
+        kernel|kmod-*) skipped="$skipped $package" ;;
+        *) set -- "$@" "$package" ;;
+      esac
+    done <<EOF
+$upgrades
+EOF
     if [ -n "$skipped" ]; then
-      warn "Пропущены ядерные пакеты (обновляйте через sysupgrade): $(printf '%s ' $skipped)"
+      warn "Пропущены ядерные пакеты (обновляйте через sysupgrade):$skipped"
     fi
-    if [ -n "$pkgs" ]; then
-      info "Обновление доступных пакетов: $(printf '%s ' $pkgs)"
-      if ! _opkg_quiet opkg upgrade $pkgs; then
+    if [ "$#" -gt 0 ]; then
+      info "Обновление доступных пакетов: $*"
+      if ! _opkg_quiet opkg upgrade "$@"; then
         error "opkg upgrade не удался."
         return 1
       fi
@@ -162,10 +176,20 @@ opkg_upgrade_all() {
 
 # UPX не может переписать файл запущенного процесса (ETXTBSY) — сервисы
 # останавливаются на время сжатия и запускаются обратно.
+upx_resume() {
+  local init rc=0
+  for init in $UPX_STOPPED; do
+    service_restart "$init" || { error "Не удалось запустить $init"; rc=1; }
+  done
+  UPX_STOPPED=""
+  return "$rc"
+}
+
 service_upx_compress() {
   echo
   info "$LBL_S1"
-  local targets="" b init_upx stop_svc=0 runnable="" svc_init=""
+  local targets="" b init_upx stop_svc=0 runnable=""
+  UPX_STOPPED=""
   for b in /usr/bin/nfqws /usr/bin/nfqws2 /usr/bin/tg-ws-proxy-rs /usr/bin/dpi-detector /usr/bin/telemt /usr/bin/magitrickle /usr/sbin/magitrickle /usr/bin/awg; do
     if [ -f "$b" ] && [ ! -L "$b" ] && [ -x "$b" ]; then
       targets="$targets $b"
@@ -206,9 +230,13 @@ service_upx_compress() {
     esac
     if [ -n "$init_upx" ] && [ -x "$init_upx" ] && proc_running "${b##*/}"; then
       if [ "$stop_svc" -eq 1 ]; then
-        "$init_upx" stop 2>/dev/null || true
-        svc_init="$svc_init $init_upx"
-        runnable="$runnable $b"
+        UPX_STOPPED="$UPX_STOPPED $init_upx"
+        if "$init_upx" stop; then
+          runnable="$runnable $b"
+        else
+          warn "Не удалось остановить $init_upx, пропускаем $b"
+          UPX_STOPPED=${UPX_STOPPED% *}
+        fi
       else
         warn "  пропуск $b: сервис запущен — сжимайте после его остановки."
       fi
@@ -216,7 +244,7 @@ service_upx_compress() {
       runnable="$runnable $b"
     fi
   done
-  [ -n "$svc_init" ] && info "Сервисы остановлены на время сжатия."
+  [ -z "$UPX_STOPPED" ] || info "Сервисы остановлены на время сжатия."
 
   if [ -z "$runnable" ]; then
     warn "Сжимать нечего: все кандидаты — запущенные сервисы."
@@ -228,12 +256,7 @@ service_upx_compress() {
     done
   fi
 
-  if [ -n "$svc_init" ]; then
-    info "Запуск остановленных сервисов..."
-    for init_upx in $svc_init; do
-      service_restart "$init_upx" || warn "Не удалось запустить $init_upx."
-    done
-  fi
+  upx_resume || return 1
   info "Готово."
 }
 
@@ -337,7 +360,7 @@ mirror_apply() {
       [ -f "${f}.orig" ] || cp -p "$f" "${f}.orig"
       cp -p "$f" "${f}.bak"
       mtmp="${f}.tmp.$$"
-      awk -v old="$cur" -v rep="$new" '
+      if ! awk -v old="$cur" -v rep="$new" '
         {
           line = $0
           out = ""
@@ -347,7 +370,10 @@ mirror_apply() {
           }
           print out line
         }
-      ' "$f" > "$mtmp" && mv -f "$mtmp" "$f" || { rm -f "$mtmp"; continue; }
+      ' "$f" > "$mtmp" || ! mv -f "$mtmp" "$f"; then
+        rm -f "$mtmp"
+        return 1
+      fi
       count=$((count + 1))
       info "  Обновлён файл: $f"
     fi

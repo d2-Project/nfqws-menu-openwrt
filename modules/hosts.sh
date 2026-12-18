@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/hosts.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/hosts.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 HOSTS_MARK_BEGIN="# >>> nfqws-menu hosts >>>"
@@ -11,13 +14,16 @@ HOSTS_MARK_END="# <<< nfqws-menu hosts <<<"
 # Файл без управляемого блока nfqws-menu
 hosts_strip_block() {
   awk -v B="$HOSTS_MARK_BEGIN" -v E="$HOSTS_MARK_END" \
-    '$0 == B { skip=1; next } $0 == E { skip=0; next } !skip' "$1" 2>/dev/null
+    '$0 == B { if (skip || seen++) exit 1; skip=1; next }
+     $0 == E { if (!skip) exit 1; skip=0; next }
+     !skip {print}
+     END {if (skip) exit 1}' "$1"
 }
 
 # Пары «IP<TAB>DOMAIN» из текущего блока /etc/hosts
 hosts_existing_pairs() {
   awk -v B="$HOSTS_MARK_BEGIN" -v E="$HOSTS_MARK_END" \
-    '$0 == B { inb=1; next } $0 == E { inb=0; next } inb && NF >= 2 { print $1 "\t" $2 }' /etc/hosts 2>/dev/null
+    '$0 == B { inb=1; next } $0 == E { inb=0; next } inb && NF >= 2 { print $1 "\t" $2 }' "$CONF_BASE_DIR/hosts" 2>/dev/null
 }
 
 # Текущие статические записи — форматированные строки на stdout
@@ -32,66 +38,50 @@ $(hosts_existing_pairs)
 EOF
 }
 
-# Удалить блок записей nfqws-menu из /etc/hosts
-host_entries_delete_all() {
-  if [ -f /etc/hosts ] && grep -qF "$HOSTS_MARK_BEGIN" /etc/hosts 2>/dev/null; then
-    # запись в .new + mv: обрыв не оставит /etc/hosts обрезанным
-    hosts_strip_block /etc/hosts > /etc/hosts.nfqws.new && \
-      mv -f /etc/hosts.nfqws.new /etc/hosts
-    rm -f /etc/hosts.nfqws.new
-    reload_dns_service
-    info "Блок nfqws-menu удалён из /etc/hosts."
+# Без аргумента удаляем блок. С аргументом добавляем пары из файла.
+# ash can discard function locals before EXIT. Keep cleanup state in this subshell.
+host_entries_apply() (
+  hosts="$CONF_BASE_DIR/hosts" tx_stage="$CONF_BASE_DIR/hosts.nfqws.$$"
+  tx_pairs="$tx_stage.pairs"
+  trap 'rm -f "$tx_stage" "$tx_pairs"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [ -f "$hosts" ]; then
+    hosts_strip_block "$hosts" > "$tx_stage" || {
+      error "Ошибка чтения или повреждены маркеры $hosts"
+      return 1
+    }
   else
-    info "Записей nfqws-menu в /etc/hosts нет."
+    : > "$tx_stage" || return 1
   fi
-}
-
-# Применить записи; $1 = файл пар «IP<TAB>DOMAIN»
-host_entries_apply() {
-  [ -f /etc/hosts ] || : > /etc/hosts
-  local block="/tmp/nfqws-hosts-block-$$.tmp" base_tmp="/tmp/nfqws-hosts-base-$$.tmp" n_dom
-  {
-    printf '%s\n' "$HOSTS_MARK_BEGIN"
-    # Объединяем существующий блок и новые пары за 1 awk, считаем уникальные записи
-    {
-      hosts_existing_pairs
-      cat "$1"
-    } | awk -F '\t' -v cntf="${block}.cnt" '
-      NF >= 2 && $1 != "" && $2 != "" {
-        pair = $1 "\t" $2
-        if (!seen[pair]++) {
-          order[++n] = pair
-        }
-      }
-      END {
-        for (i = 1; i <= n; i++) {
-          split(order[i], p, "\t")
-          print p[1] " " p[2]
-        }
-        print (n + 0) > cntf
-        close(cntf)
-      }
-    '
-    printf '%s\n' "$HOSTS_MARK_END"
-  } > "$block"
-  IFS= read -r n_dom < "${block}.cnt" 2>/dev/null || n_dom=0
-  hosts_strip_block /etc/hosts > "$base_tmp"
-  {
-    # awk гарантирует завершающий \n перед маркером, если /etc/hosts не оканчивался LF
-    [ -s "$base_tmp" ] && awk '{ print }' "$base_tmp"
-    cat "$block"
-  } > /etc/hosts.nfqws.new && \
-    mv -f /etc/hosts.nfqws.new /etc/hosts
-  rm -f /etc/hosts.nfqws.new "$block" "${block}.cnt" "$base_tmp"
-  info "Записано: /etc/hosts (записей в блоке: ${n_dom:-0})."
-  reload_dns_service
-}
+  if [ -n "${1:-}" ]; then
+    : > "$tx_pairs" || return 1
+    if [ -f "$hosts" ]; then
+      hosts_existing_pairs > "$tx_pairs" || return 1
+    fi
+    cat "$1" >> "$tx_pairs" || return 1
+    printf '%s\n' "$HOSTS_MARK_BEGIN" >> "$tx_stage" &&
+      awk -F '\t' 'NF>=2 && $1!="" && $2!="" && !seen[$1,$2]++ {print $1, $2}' "$tx_pairs" >> "$tx_stage" &&
+      printf '%s\n' "$HOSTS_MARK_END" >> "$tx_stage" || return 1
+  fi
+  backup_file "$hosts" && mv -f "$tx_stage" "$hosts" || return 1
+  if ! reload_dns_service; then
+    if [ -n "$LAST_BACKUP" ]; then
+      if ! cp -p "$LAST_BACKUP" "$tx_stage" || ! mv -f "$tx_stage" "$hosts" || ! reload_dns_service; then
+        error "Проверьте $hosts"
+      fi
+    else
+      rm -f "$hosts"
+    fi
+    return 1
+  fi
+  info "Обновлён $hosts"
+)
 
 menu_update_hosts() {
   local hosts_url="${RAW_BASE}/hosts"
   local tmp="/tmp/nfqws-hosts-$$.txt"
   local sec_file="/tmp/nfqws-hosts-sec-$$.txt"
-  local raw_choices c choices name
+  local raw_choices c choices
 
   info "Загрузка hosts..."
   if ! download_file "$hosts_url" "$tmp"; then
@@ -184,7 +174,7 @@ EOF
       return 0
     fi
 
-    host_entries_delete_all
+    host_entries_apply || { rm -f "$tmp" "$sec_file"; return 1; }
     rm -f "$tmp" "$sec_file"
     info "Готово."
     return 0
@@ -251,7 +241,7 @@ EOF
     return 0
   fi
 
-  host_entries_apply "$pairs_uniq"
+  host_entries_apply "$pairs_uniq" || { rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"; return 1; }
 
   rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"
   info "Готово."

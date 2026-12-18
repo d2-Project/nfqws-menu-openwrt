@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/lists.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/lists.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # Санитизация hostlist/ipset: без #/; пустых, хвостовых пробелов и \r (CRLF).
@@ -30,7 +33,7 @@ _clean_downloaded_list() {
     rm -f "$tmp" "${tmp}.clean"
     return 1
   fi
-  mv -f "${tmp}.clean" "$tmp"
+  mv -f "${tmp}.clean" "$tmp" || { rm -f "$tmp" "${tmp}.clean"; return 1; }
   info "Записей в списке: $_LIST_CLEAN_COUNT"
   return 0
 }
@@ -53,58 +56,21 @@ _ipset_fetch_clean() {
   _clean_downloaded_list "$tmp"
 }
 
-_ipset_write_file() {
-  local src="$1" dest="$2" cnt="$3" dir
-  dir="${dest%/*}"
-  mkdir -p "$dir"
-  backup_file "$dest"
-  cp "$src" "$dest"
-  info "Записано: $dest ($cnt строк)"
-}
-
-_ipset_apply_and_restart() {
-  local src="$1" cnt="$2"
-  case "$NFQWS_VER" in
-    1)
-      _ipset_write_file "$src" "$(nfqws_lists_dir 1)/ipset.list" "$cnt"
-      if service_restart "$(nfqws_init_path 1)"; then
-        info "Сервис nfqws перезапущен."
-      else
-        warn "Не удалось перезапустить сервис nfqws."
-      fi
-      ;;
-    2)
-      _ipset_write_file "$src" "$(nfqws_lists_dir 2)/ipset.list" "$cnt"
-      if service_restart "$(nfqws_init_path 2)"; then
-        info "Сервис nfqws2 перезапущен."
-      else
-        warn "Не удалось перезапустить сервис nfqws2."
-      fi
-      ;;
-    both)
-      _ipset_write_file "$src" "$(nfqws_lists_dir 1)/ipset.list" "$cnt"
-      _ipset_write_file "$src" "$(nfqws_lists_dir 2)/ipset.list" "$cnt"
-      if service_restart "$(nfqws_init_path 1)" && service_restart "$(nfqws_init_path 2)"; then
-        info "Сервисы перезапущены."
-      else
-        warn "Не все сервисы удалось перезапустить."
-      fi
-      ;;
-  esac
-}
-
-# Скачать (с очисткой) и применить ipset к текущей NFQWS_VER. 0=ok.
-_ipset_fetch_apply() {
-  local url="$1" tmp="$2"
-  _ipset_fetch_clean "$url" "$tmp" || return 1
-  _ipset_apply_and_restart "$tmp" "$_LIST_CLEAN_COUNT"
-  return 0
+_ipset_apply() {
+  local ver="$1" src="$2" dest
+  dest="$(nfqws_lists_dir "$ver")/ipset.list"
+  mkdir -p "${dest%/*}" && replace_file "$src" "$dest" || return 1
+  info "Записано: $dest ($_LIST_CLEAN_COUNT строк)"
+  service_restart "$(nfqws_init_path "$ver")" || {
+    error "Не удалось перезапустить NFQWS v$ver"
+    return 1
+  }
 }
 
 update_ipset_list() {
   need_nfqws_installed || return
 
-  local choice tmp src_label
+  local choice tmp
   tmp="/tmp/nfqws-ipset-$$.txt"
 
   echo
@@ -125,34 +91,28 @@ update_ipset_list() {
     *) warn "${LBL_INVALID}"; return 1 ;;
   esac
 
-  pick_nfqws_ver 1 || return
+  pick_nfqws_ver 1 || return 0
 
-  if [ "$choice" = "1" ]; then
-    src_label="Flowseal/zapret-discord-youtube"
-    info "Скачивание IPSet с $src_label ..."
-    _ipset_fetch_apply "$IPSET_FLOWSEAL_URL" "$tmp" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
-    return 0
+  local versions="$NFQWS_VER" ver url rc=0
+  [ "$versions" != both ] || versions="1 2"
+  if [ "$choice" = 1 ]; then
+    _ipset_fetch_clean "$IPSET_FLOWSEAL_URL" "$tmp" || { rm -f "$tmp"; return 1; }
   fi
-
-  # choice=2 — стандартный ipset из поставки пакета (URL зависит от версии)
-  src_label="nfqws (поставка пакета)"
-  info "Скачивание стандартного IPSet ($src_label) ..."
-
-  case "$NFQWS_VER" in
-    1)
-      _ipset_fetch_apply "$IPSET_NFQWS1_URL" "$tmp" || { rm -f "$tmp"; return 1; }
-      ;;
-    2)
-      _ipset_fetch_apply "$IPSET_NFQWS2_URL" "$tmp" || { rm -f "$tmp"; return 1; }
-      ;;
-    both)
-      # одна из версий может не скачаться — ставим то, что скачалось
-      _ipset_fetch_apply "$IPSET_NFQWS1_URL" "$tmp" || warn "nfqws1: ipset.list не обновлён."
-      _ipset_fetch_apply "$IPSET_NFQWS2_URL" "$tmp" || warn "nfqws2: ipset.list не обновлён."
-      ;;
-  esac
+  for ver in $versions; do
+    if [ "$choice" = 2 ]; then
+      case "$ver" in
+        1) url="$IPSET_NFQWS1_URL" ;;
+        2) url="$IPSET_NFQWS2_URL" ;;
+      esac
+      if ! _ipset_fetch_clean "$url" "$tmp"; then
+        rc=1
+        continue
+      fi
+    fi
+    _ipset_apply "$ver" "$tmp" || rc=1
+  done
   rm -f "$tmp"
+  return "$rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -172,21 +132,22 @@ _rkn_apply_for_ver() {
   conf=$(nfqws_conf_path "$ver")
 
   if [ "$skip_dl" -eq 0 ]; then
-    mkdir -p "${dest%/*}"
-    cp "$src_tmp" "$dest"
+    mkdir -p "${dest%/*}" && replace_file "$src_tmp" "$dest" || return 1
     info "Записано: $dest ($cnt строк)"
     need_restart=1
   fi
 
   _RKN_CONF_CHANGED=0
-  inject_rkn_into_mode_list "$ver" "$conf" || true
+  [ -s "$dest" ] || { error "Нет непустого $dest"; return 1; }
+  inject_rkn_into_mode_list "$ver" "$conf" || return 1
   [ "${_RKN_CONF_CHANGED:-0}" -eq 1 ] && need_restart=1
 
   if [ "$need_restart" -eq 1 ]; then
     if service_restart "$init_script"; then
       info "Сервис перезапущен ($init_script)."
     else
-      warn "Не удалось перезапустить сервис ($init_script)."
+      error "Не удалось перезапустить $init_script"
+      return 1
     fi
   else
     info "Изменений нет — перезапуск сервиса не требуется (v$ver)."
@@ -195,38 +156,20 @@ _rkn_apply_for_ver() {
 
 update_rkn_list() {
   need_nfqws_installed || return
-  pick_nfqws_ver 1 || return
+  pick_nfqws_ver 1 || return 0
 
   local tmp="/tmp/nfqws-rkn-$$.txt"
-  local skip_download=0
+  local versions="$NFQWS_VER" ver check_dest skip_download=1 keep="" rc=0
+  [ "$versions" != both ] || versions="1 2"
   _LIST_CLEAN_COUNT=0
-
-  # Проверяем существующие файлы (любая из выбранных версий)
-  local check_dest=""
-  case "$NFQWS_VER" in
-    1)   check_dest=$(rkn_list_path 1) ;;
-    2)   check_dest=$(rkn_list_path 2) ;;
-    both) check_dest=$(rkn_list_path 2)
-          [ -f "$(rkn_list_path 1)" ] && check_dest=$(rkn_list_path 1)
-          ;;
-  esac
-
-  if [ -n "$check_dest" ] && [ -f "$check_dest" ]; then
-    # Не считаем 125k строк через grep — на роутере это долго.
-    # Размер в КБ (мгновенно); точный count — только после скачивания.
-    local existing_kb
-    existing_kb=$(wc -c < "$check_dest" 2>/dev/null | tr -d ' ')
-    if [ -n "$existing_kb" ] && [ "$existing_kb" -gt 0 ] 2>/dev/null; then
-      existing_kb=$((existing_kb / 1024))
+  for ver in $versions; do
+    check_dest=$(rkn_list_path "$ver") || return 1
+    if [ -s "$check_dest" ] && ! confirm_no "Обновить $check_dest?"; then
+      keep="$keep $ver"
     else
-      existing_kb="?"
+      skip_download=0
     fi
-    info "Файл уже существует: $check_dest (${existing_kb} КБ)"
-    if ! confirm_no "Обновить rkn.list?"; then
-      info "Обновление списка пропущено."
-      skip_download=1
-    fi
-  fi
+  done
 
   if [ "$skip_download" -eq 0 ]; then
     info "Скачивание rkn.list (zapret4rocket, ~2 МБ) ..."
@@ -269,14 +212,13 @@ update_rkn_list() {
     _clean_downloaded_list "$tmp" || return 1
   fi
 
-  case "$NFQWS_VER" in
-    1)   _rkn_apply_for_ver 1 "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download" ;;
-    2)   _rkn_apply_for_ver 2 "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download" ;;
-    both)
-      _rkn_apply_for_ver 1 "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download"
-      _rkn_apply_for_ver 2 "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download"
-      ;;
-  esac
-
+  for ver in $versions; do
+    case " $keep " in
+      *" $ver "*) skip_download=1 ;;
+      *) skip_download=0 ;;
+    esac
+    _rkn_apply_for_ver "$ver" "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download" || rc=1
+  done
   rm -f "$tmp"
+  return "$rc"
 }

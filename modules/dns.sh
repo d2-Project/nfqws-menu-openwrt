@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/dns.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
@@ -12,11 +13,56 @@
 # ---------------------------------------------------------------------------
 HDP_PORT_BASE=5053
 
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/dns.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
+
+# Snapshot only clean UCI packages. Avoid committing somebody else's pending changes.
+# ash can discard function locals before EXIT. Keep cleanup state in this subshell.
+dns_transaction() (
+  tx_packages="$1" tx_root="$CONF_BASE_DIR/config"
+  shift
+  tx_dir=$(mktemp -d /tmp/nfqws-dns.XXXXXX) || return 1
+  trap 'rm -rf "$tx_dir"' EXIT
+  for pkg in $tx_packages; do
+    pending=$(uci changes "$pkg") || return 1
+    [ -z "$pending" ] || { error "Сначала сохраните изменения UCI в $pkg"; return 1; }
+    cp -p "$tx_root/$pkg" "$tx_dir/$pkg" || return 1
+  done
+  trap 'exit 1' HUP INT TERM
+  trap 'dns_rollback "$tx_dir" "$tx_packages" "$tx_root"' EXIT
+  "$@" || return 1
+  trap - EXIT HUP INT TERM
+  rm -rf "$tx_dir"
+)
+
+dns_rollback() {
+  local dir="$1" packages="$2" root="$3" pkg failed=0
+  trap '' HUP INT TERM
+  for pkg in $packages; do
+    uci -q revert "$pkg" || true
+    cp -p "$dir/$pkg" "$root/$pkg.restore.$$" &&
+      mv -f "$root/$pkg.restore.$$" "$root/$pkg" || failed=1
+  done
+  case " $packages " in
+    *" https-dns-proxy "*) "$INIT_BASE_DIR/https-dns-proxy" restart || failed=1 ;;
+  esac
+  reload_dns_service || failed=1
+  if [ "$failed" = 0 ]; then
+    rm -rf "$dir"
+    warn "Изменения DNS отменены."
+  else
+    error "Проверьте DNS вручную. Резервные копии в $dir"
+  fi
+}
+
+dns_batch() {
+  uci -q batch < "$1" && uci commit dhcp && reload_dns_service
+}
 
 hdp_ensure() {
   command -v uci >/dev/null 2>&1 || { error "uci не найден."; return 1; }
-  local was_installed=0 cur srv_list r doh_cleaned=0
+  local was_installed=0 cur
   hdp_installed && was_installed=1
   if [ "$was_installed" -eq 0 ]; then
     info "Установка https-dns-proxy (DoH-прокси для dnsmasq)..."
@@ -32,12 +78,19 @@ hdp_ensure() {
   cur=$(uci -q get https-dns-proxy.config.dnsmasq_config_update 2>/dev/null)
   [ -z "$cur" ] && cur=$(uci -q get https-dns-proxy.config.update_dnsmasq_config 2>/dev/null)
   if [ "$cur" = "*" ]; then
+    dns_transaction "https-dns-proxy dhcp" hdp_selective "$was_installed" || return 1
+  fi
+  return 0
+}
+
+hdp_selective() {
+    local was_installed="$1" srv_list r doh_cleaned=0
     if uci -q get https-dns-proxy.config.dnsmasq_config_update >/dev/null 2>&1; then
-      uci set https-dns-proxy.config.dnsmasq_config_update=''
+      uci set https-dns-proxy.config.dnsmasq_config_update='' || return 1
     elif uci -q get https-dns-proxy.config.update_dnsmasq_config >/dev/null 2>&1; then
-      uci set https-dns-proxy.config.update_dnsmasq_config=''
+      uci set https-dns-proxy.config.update_dnsmasq_config='' || return 1
     fi
-    uci commit https-dns-proxy
+    uci commit https-dns-proxy || return 1
     # Снять глобальный перехват 127.0.0.1#PORT, который postinst успел прописать в dnsmasq
     if [ "$was_installed" -eq 0 ]; then
       srv_list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
@@ -45,19 +98,17 @@ hdp_ensure() {
         case "$r" in
           /*) ;; # выборочная привязка /domain/... остаётся
           127.0.0.1\#*|::1\#*|::ffff:127.0.0.1\#*)
-            uci -q del_list "dhcp.@dnsmasq[0].server=$r" && doh_cleaned=1
+            uci -q del_list "dhcp.@dnsmasq[0].server=$r" || return 1
+            doh_cleaned=1
             ;;
         esac
       done
       if [ "$doh_cleaned" -eq 1 ]; then
-        uci commit dhcp
+        uci commit dhcp || return 1
       fi
-      /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || true
-      reload_dns_service
     fi
-    info "https-dns-proxy переведён в режим выборочных доменов (только привязанные домены пойдут через DoH)."
-  fi
-  return 0
+    "$INIT_BASE_DIR/https-dns-proxy" restart && reload_dns_service || return 1
+    info "https-dns-proxy переведён в режим выборочных доменов."
 }
 
 # Список инстансов: «uci-секция|эффективный порт|URI» (1 проход awk по uci show).
@@ -121,10 +172,12 @@ owrt_dns_routes() {
   list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null) || return 0
   for r in $list; do
     case "$r" in
-      /*/*127.0.0.1\#*) ;;
+      /*/127.0.0.1\#*) ;;
       *) continue ;;
     esac
     d=${r#/}
+    case "${d%%/*}" in '') continue ;; esac
+    [ "$r" = "/${d%%/*}/127.0.0.1#${d##*#}" ] || continue
     printf '%s|%s\n' "${d%%/*}" "${d##*#}"
   done
 }
@@ -187,7 +240,7 @@ owrt_doh_get_or_add_port() {
 
 owrt_doh_add() {
   # $1 = URI DoH
-  local uri="$1" host bootstrap="" sid port id u
+  local uri="$1" host bootstrap="" port id u
   case "$uri" in
     https://*) ;;
     *) error "URI должен начинаться с https:// — получено: $uri"; return 1 ;;
@@ -228,14 +281,21 @@ owrt_doh_add() {
 $(hdp_instances)
 EOF
 
-  port=$(hdp_next_port)
-  sid=$(uci add https-dns-proxy https-dns-proxy 2>/dev/null) || { error "uci add не удался."; return 1; }
-  uci set "https-dns-proxy.$sid.resolver_url=$uri"
-  [ -n "$bootstrap" ] && uci set "https-dns-proxy.$sid.bootstrap_dns=$bootstrap"
-  uci set "https-dns-proxy.$sid.listen_port=$port"
-  uci commit https-dns-proxy
-  /etc/init.d/https-dns-proxy enable >/dev/null 2>&1 || true
-  /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || /etc/init.d/https-dns-proxy start >/dev/null 2>&1 || true
+  dns_transaction "https-dns-proxy dhcp" hdp_add_server "$uri" "$bootstrap"
+}
+
+hdp_add_server() {
+  local uri="$1" bootstrap="$2" sid port
+  port=$(hdp_next_port) || return 1
+  sid=$(uci add https-dns-proxy https-dns-proxy) || return 1
+  uci set "https-dns-proxy.$sid.resolver_url=$uri" || return 1
+  if [ -n "$bootstrap" ]; then
+    uci set "https-dns-proxy.$sid.bootstrap_dns=$bootstrap" || return 1
+  fi
+  uci set "https-dns-proxy.$sid.listen_port=$port" &&
+    uci commit https-dns-proxy &&
+    "$INIT_BASE_DIR/https-dns-proxy" restart &&
+    "$INIT_BASE_DIR/https-dns-proxy" enable || return 1
   info "Сервер добавлен: $uri ➔ 127.0.0.1#$port"
 }
 
@@ -300,12 +360,9 @@ _fetch_geohide_domains() {
 owrt_bind_domains_to_port() {
   local doms="$1" port="$2" count=0 rtmp="/tmp/nfqws-uci-routes-$$.txt" ctmp="/tmp/nfqws-uci-batch-$$.txt"
   [ -n "$doms" ] && [ -n "$port" ] || return 1
-  if ! uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
-    uci add dhcp dnsmasq >/dev/null
-  fi
-  owrt_dns_routes > "$rtmp"
-  count=$(printf '%s\n' $doms | awk -F'|' -v port="$port" -v cmdf="$ctmp" '
-    NR == FNR {
+  owrt_dns_routes > "$rtmp" || { rm -f "$rtmp"; return 1; }
+  count=$(printf '%s\n' "$doms" | tr '[:space:]' '\n' | awk -F'|' -v port="$port" -v cmdf="$ctmp" '
+    FILENAME == ARGV[1] {
       if (NF >= 2 && $1 != "") {
         routes[$1 "|" $2] = 1
         oldp[$1] = (oldp[$1] == "" ? $2 : oldp[$1] "|" $2)
@@ -329,16 +386,14 @@ owrt_bind_domains_to_port() {
       cnt++
     }
     END {
-      if (cnt > 0) print "commit dhcp" > cmdf
       close(cmdf)
       print cnt + 0
     }
-  ' "$rtmp" -) || count=0
+  ' "$rtmp" -) || { rm -f "$rtmp" "$ctmp"; return 1; }
   rm -f "$rtmp"
   if [ "${count:-0}" -gt 0 ] && [ -s "$ctmp" ]; then
-    if uci -q batch < "$ctmp"; then
+    if dns_transaction dhcp dns_bind_batch "$ctmp"; then
       rm -f "$ctmp"
-      reload_dns_service
       info "Привязано доменов: $count ➔ 127.0.0.1#$port"
     else
       rm -f "$ctmp"
@@ -350,6 +405,13 @@ owrt_bind_domains_to_port() {
     info "Все выбранные домены уже привязаны к 127.0.0.1#$port (без изменений)."
   fi
   return 0
+}
+
+dns_bind_batch() {
+  if ! uci -q get 'dhcp.@dnsmasq[0]' >/dev/null; then
+    uci add dhcp dnsmasq >/dev/null || return 1
+  fi
+  dns_batch "$1"
 }
 
 owrt_bind_domain_menu() {
@@ -452,7 +514,7 @@ owrt_bind_domain_menu() {
 }
 
 owrt_unbind_menu() {
-  local n=0 doms="" d p pick all_routes total=0 shown=0 idx cur_d
+  local n=0 doms="" d p pick all_routes total=0 idx cur_d
   all_routes=$(owrt_dns_routes)
   [ -z "$all_routes" ] && { info "Привязок нет."; return 0; }
   total=$(printf '%s\n' "$all_routes" | grep -c '|')
@@ -462,11 +524,10 @@ owrt_unbind_menu() {
   while IFS='|' read -r d p; do
     [ -n "$d" ] || continue
     n=$((n + 1))
-    shown=$((shown + 1))
-    if [ "$shown" -le 20 ]; then
+    if [ "$n" -le 20 ]; then
       printf ' %2s) %-35s %s➔ 127.0.0.1#%s%s\n' "$n" "$d" "$DIM" "$p" "$NC"
     fi
-    doms="$doms $d"
+    doms="$doms /$d/127.0.0.1#$p"
   done <<EOF
 $all_routes
 EOF
@@ -485,35 +546,14 @@ EOF
       gdoms=$(_fetch_geohide_domains)
       if [ -n "$gdoms" ]; then
         info "Удаление записей GeoHide из dnsmasq..."
-        local count=0 srv_list gtmp="/tmp/nfqws-geohide-del-$$.txt" ctmp="/tmp/nfqws-uci-del-$$.txt"
-        srv_list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
-        if [ -n "$srv_list" ]; then
-          printf '%s\n' "$gdoms" | awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print $0 }' > "$gtmp"
-          count=$(printf '%s\n' $srv_list | awk -v cmdf="$ctmp" '
-            NR == FNR { g[$0] = 1; next }
-            /^\// && index($0, "127.0.0.1#") > 0 && $0 !~ /[\047"[:space:]]/ {
-              d = substr($0, 2)
-              sub(/\/.*/, "", d)
-              if (d in g) {
-                printf "del_list \047dhcp.@dnsmasq[0].server=%s\047\n", $0 > cmdf
-                cnt++
-              }
-            }
-            END {
-              if (cnt > 0) print "commit dhcp" > cmdf
-              close(cmdf)
-              print cnt + 0
-            }
-          ' "$gtmp" -) || count=0
-          rm -f "$gtmp"
-          if [ "${count:-0}" -gt 0 ] && [ -s "$ctmp" ]; then
-            uci -q batch < "$ctmp" || count=0
-          fi
-          rm -f "$ctmp"
-        fi
-        if [ "${count:-0}" -gt 0 ]; then
-          reload_dns_service
-          info "Удалено привязок GeoHide: $count"
+        local matches
+        matches=$(printf '%s\n' "$all_routes" | awk -F'|' -v domains="$gdoms" '
+          BEGIN { n=split(domains,a,/[[:space:]]+/); for(i=1;i<=n;i++) g[a[i]]=1 }
+          $1 in g
+        ') || return 1
+        if [ -n "$matches" ]; then
+          dns_transaction dhcp delete_local_routes "$matches" || return 1
+          info "Привязки GeoHide удалены."
         else
           info "Привязок из списка GeoHide не найдено."
         fi
@@ -530,62 +570,38 @@ EOF
         idx=$((idx + 1))
         [ "$idx" -eq "$pick" ] && { d="$cur_d"; break; }
       done
-      [ -n "$d" ] && owrt_route_del "$d"
+      [ -n "$d" ] && dns_transaction dhcp owrt_route_del "$d"
       ;;
   esac
 }
 
 owrt_route_del() {
-  # $1 = домен; $2 = nocommit (опционально: 1 = без commit/reload)
-  local list r d removed=0 nocommit="${2:-0}" b=""
-  list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null) || return 0
-  for r in $list; do
-    d=${r#/}
-    d=${d%%/*}
-    [ "$d" = "$1" ] || continue
-    b="${b}del_list 'dhcp.@dnsmasq[0].server=${r}'
-"
-    removed=$((removed + 1))
-  done
-  [ "$removed" -eq 0 ] && return 1
-  if [ "$nocommit" != "1" ]; then
-    b="${b}commit dhcp
-"
-  fi
-  printf '%s' "$b" | uci -q batch || return 1
-  if [ "$nocommit" != "1" ]; then
-    reload_dns_service
-    info "Привязка удалена: $1"
-  fi
-  return 0
+  uci -q del_list "dhcp.@dnsmasq[0].server=$1" &&
+    uci commit dhcp && reload_dns_service || return 1
+  info "Привязка удалена: $1"
 }
 
 owrt_route_del_all() {
-  local list r removed=0 ctmp="/tmp/nfqws-uci-delall-$$.txt"
-  list=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null) || return 0
-  : > "$ctmp"
-  for r in $list; do
-    case "$r" in
-      /*/*127.0.0.1\#*) ;;
-      *) continue ;;
-    esac
-    printf "del_list 'dhcp.@dnsmasq[0].server=%s'\n" "$r" >> "$ctmp"
-    removed=$((removed + 1))
-  done
-  if [ "$removed" -eq 0 ]; then
-    rm -f "$ctmp"
-    info "Привязок нет."
-    return 0
-  fi
-  printf 'commit dhcp\n' >> "$ctmp"
-  uci -q batch < "$ctmp" || true
-  rm -f "$ctmp"
-  reload_dns_service
-  info "Удалено привязок: $removed"
+  local routes
+  routes=$(owrt_dns_routes) || return 1
+  [ -n "$routes" ] || return 0
+  dns_transaction dhcp delete_local_routes "$routes"
+}
+
+delete_local_routes() {
+  local d p
+  while IFS='|' read -r d p; do
+    [ -n "$d" ] || continue
+    [ -z "${2:-}" ] || [ "$p" = "$2" ] || continue
+    uci -q del_list "dhcp.@dnsmasq[0].server=/$d/127.0.0.1#$p" || return 1
+  done <<EOF
+$1
+EOF
+  uci commit dhcp && reload_dns_service
 }
 
 owrt_del_server_menu() {
-  local n=0 entries="" ent id port uri pick port_del="" d p idx cur_id cur_port seen_del=0
+  local n=0 entries="" ent id port uri pick port_del="" idx
   echo
   printf '%s\n' "${BOLD}Удаление DoH-сервера:${NC}"
   while IFS='|' read -r id port uri; do
@@ -615,8 +631,13 @@ EOF
     fi
   done
   [ -z "$port_del" ] && port_del=$(uci -q get "https-dns-proxy.$id.listen_port" 2>/dev/null)
-  # Если удаляемая секция была на авто-порту (без listen_port), фиксируем текущие
-  # авто-порты последующих секций, чтобы при удалении их порты не сдвинулись.
+  [ -n "$port_del" ] || return 1
+  dns_transaction "https-dns-proxy dhcp" hdp_remove_server "$id" "$port_del" "$entries"
+}
+
+hdp_remove_server() {
+  local id="$1" port_del="$2" entries="$3" ent cur_id cur_port seen_del=0 routes
+  routes=$(owrt_dns_routes) || return 1
   if [ -z "$(uci -q get "https-dns-proxy.$id.listen_port" 2>/dev/null)" ]; then
     for ent in $entries; do
       cur_id=${ent%%|*}
@@ -627,38 +648,21 @@ EOF
       fi
       [ "$seen_del" -eq 1 ] || continue
       if [ -z "$(uci -q get "https-dns-proxy.$cur_id.listen_port" 2>/dev/null)" ] && [ -n "$cur_port" ]; then
-        uci set "https-dns-proxy.$cur_id.listen_port=$cur_port"
+        uci set "https-dns-proxy.$cur_id.listen_port=$cur_port" || return 1
       fi
     done
   fi
-  uci -q delete "https-dns-proxy.$id"
-  uci commit https-dns-proxy
-  if [ -n "$port_del" ]; then
-    local ctmp="/tmp/nfqws-uci-sdel-$$.txt" has_del=0
-    : > "$ctmp"
-    while IFS='|' read -r d p; do
-      [ -n "$d" ] || continue
-      [ "$p" = "$port_del" ] || continue
-      printf "del_list 'dhcp.@dnsmasq[0].server=/%s/127.0.0.1#%s'\n" "$d" "$port_del" >> "$ctmp"
-      has_del=1
-    done <<EOF
-$(owrt_dns_routes)
-EOF
-    if [ "$has_del" -eq 1 ]; then
-      printf 'commit dhcp\n' >> "$ctmp"
-      uci -q batch < "$ctmp" || true
-    fi
-    rm -f "$ctmp"
-  fi
-  /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || true
-  reload_dns_service
+  delete_local_routes "$routes" "$port_del" &&
+    uci -q delete "https-dns-proxy.$id" &&
+    uci commit https-dns-proxy &&
+    "$INIT_BASE_DIR/https-dns-proxy" restart || return 1
   info "Сервер удалён."
 }
 
 owrt_add_doh_menu() {
   echo
   printf '%s\n' "${BOLD}Добавление DoH сервера (https-dns-proxy):${NC}"
-  local num label uri raw_choices choice added_any=0
+  local num label uri raw_choices choice added_any=0 rc=0
   while IFS='|' read -r num label uri; do
     printf ' %2s) %s\n' "$num" "$label"
   done <<EOF
@@ -677,20 +681,21 @@ EOF
       32)
         ask "Введите URI DoH сервера: "
         read_menu uri || uri=""
-        [ -n "$uri" ] && { owrt_doh_add "$uri" && added_any=1; }
         ;;
       *[!0-9]*) continue ;;
       *)
         uri=$(doh_servers_data | grep -E "^${choice}\|" | cut -d'|' -f3)
-        [ -n "$uri" ] && { owrt_doh_add "$uri" && added_any=1; }
         ;;
     esac
+    [ -n "$uri" ] || continue
+    if owrt_doh_add "$uri"; then added_any=1; else rc=1; fi
   done
   [ "$added_any" -eq 1 ] || info "Ничего не добавлено."
+  return "$rc"
 }
 
 menu_dns_manage() {
-  local choice
+  local choice rc=0
   while true; do
     clear 2>/dev/null || true
     show_dns_servers_openwrt
@@ -703,13 +708,13 @@ menu_dns_manage() {
     printf '%s\n' "${DIM}────────────────────────────────────────────────────────${NC}"
     printf '%s\n' "${DIM}DoT на OpenWrt этим меню не управляется — используйте DoH-серверы.${NC}"
     ask "${LBL_YOUR_CHOICE} [0]: "
-    read_menu choice || return 0
+    read_menu choice || return "$rc"
     case $choice in
-      1) owrt_add_doh_menu ;;
-      2) owrt_bind_domain_menu ;;
-      3) owrt_unbind_menu ;;
-      4) owrt_del_server_menu ;;
-      0|"") return 0 ;;
+      1) owrt_add_doh_menu || rc=1 ;;
+      2) owrt_bind_domain_menu || rc=1 ;;
+      3) owrt_unbind_menu || rc=1 ;;
+      4) owrt_del_server_menu || rc=1 ;;
+      0|"") return "$rc" ;;
       *) warn "Неверный ввод, попробуйте снова."; sleep 1 ;;
     esac
   done
@@ -756,11 +761,11 @@ ensure_port_in_var() {
   local conf_file="$1" var="$2" port="$3" line raw val comment="" q="" new_val
   line=$(grep -E "^${var}=" "$conf_file" 2>/dev/null | head -1)
   if [ -z "$line" ]; then
-    printf '%s=%s\n' "$var" "$port" >> "$conf_file"
+    printf '%s=%s\n' "$var" "$port" >> "$conf_file" || return 1
     info "${var}: создано со значением $port"
     return 0
   fi
-  raw=${line#${var}=}
+  raw=${line#"$var"=}
   case "$raw" in
     *[[:space:]]\#*)
       comment=" #${raw#*[[:space:]]#}"
@@ -784,7 +789,7 @@ ensure_port_in_var() {
       ;;
   esac
   if [ -z "$val" ]; then new_val="$port"; else new_val="${val},${port}"; fi
-  _conf_set_kv "$conf_file" "$var" "$new_val" "prepend" "$q" "$comment"
+  _conf_set_kv "$conf_file" "$var" "$new_val" "prepend" "$q" "$comment" || return 1
   info "${var}: добавлен порт $port → ${new_val}"
 }
 
@@ -917,16 +922,8 @@ inject_custom_strategy() {
 
 apply_dot_doh_for_ver() {
   local ver="$1"
-  local conf init_script strat_tmp svc_name
-  module_need strategy || return 1
-
+  local conf
   conf=$(nfqws_conf_path "$ver")
-  init_script=$(nfqws_init_path "$ver")
-  if [ "$ver" = "1" ]; then
-    svc_name="nfqws"
-  else
-    svc_name="nfqws2"
-  fi
 
   if [ ! -f "$conf" ]; then
     error "Конфиг $conf не найден."
@@ -938,7 +935,17 @@ apply_dot_doh_for_ver() {
     confirm_no "Добавить повторно?" || { info "Пропуск nfqws${ver}."; return 0; }
   fi
 
-  backup_file "$conf"
+  local rc=0
+  STRATEGY_STAGE="$conf.new.$$"
+  cp -p "$conf" "$STRATEGY_STAGE" && prepare_dot_doh "$ver" "$STRATEGY_STAGE" &&
+    commit_strategy "$ver" "$STRATEGY_STAGE" || rc=1
+  rm -f "$STRATEGY_STAGE"
+  STRATEGY_STAGE=""
+  return "$rc"
+}
+
+prepare_dot_doh() {
+  local ver="$1" conf="$2" strat_tmp
 
   strat_tmp="/tmp/nfqws${ver}-dot-$$.txt"
   load_dot_doh_strategy "$ver" "$strat_tmp" || {
@@ -961,23 +968,18 @@ apply_dot_doh_for_ver() {
       info "В NFQWS_BASE_ARGS добавлен --blob=tls_clienthello:@${blob_path}"
     else
       warn "Не удалось добавить --blob=tls_clienthello:@${blob_path} в NFQWS_BASE_ARGS."
+      return 1
     fi
   fi
 
   echo
   info "=== Проверка blobs [nfqws${ver}] ==="
-  check_blobs "$ver" "$conf"
+  check_blobs "$ver" "$conf" || return 1
 
   echo
   info "=== Проверка портов 853 (DoT) [nfqws${ver}] ==="
-  ensure_port_in_var "$conf" "TCP_PORTS" "853"
-  ensure_port_in_var "$conf" "UDP_PORTS" "853"
-  if service_restart "$init_script"; then
-    info "Сервис $svc_name перезапущен."
-  else
-    warn "Не удалось перезапустить сервис $svc_name."
-  fi
-  return 0
+  ensure_port_in_var "$conf" TCP_PORTS 853 &&
+    ensure_port_in_var "$conf" UDP_PORTS 853
 }
 
 menu_dot_doh() {
@@ -996,16 +998,18 @@ menu_dot_doh() {
   case "$NFQWS_VER" in
     1)
       confirm_yes "Добавить стратегию обхода DoT/DoH в NFQWS_ARGS_CUSTOM (nfqws1)?" || { info "Отменено."; return 0; }
-      apply_dot_doh_for_ver 1 || true
+      apply_dot_doh_for_ver 1 || return 1
       ;;
     2)
       confirm_yes "Добавить стратегию обхода DoT/DoH в NFQWS_ARGS_CUSTOM (nfqws2)?" || { info "Отменено."; return 0; }
-      apply_dot_doh_for_ver 2 || true
+      apply_dot_doh_for_ver 2 || return 1
       ;;
     both)
       confirm_yes "Добавить стратегию обхода DoT/DoH в оба конфига?" || { info "Отменено."; return 0; }
-      apply_dot_doh_for_ver 1 || true
-      apply_dot_doh_for_ver 2 || true
+      local rc=0
+      apply_dot_doh_for_ver 1 || rc=1
+      apply_dot_doh_for_ver 2 || rc=1
+      return "$rc"
       ;;
   esac
   return 0

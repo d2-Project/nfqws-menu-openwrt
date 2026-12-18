@@ -5,7 +5,7 @@
 # Триггеры: push в main, раз в сутки, ручной запуск.
 # Коммит только если содержимое SUMS реально изменилось → без циклов.
 
-name: Update SHA256SUMS
+name: Normalize strategies and update SHA256SUMS
 
 on:
   push:
@@ -35,6 +35,70 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 1
+
+      - name: Fix strategies (backslashes + ACTIVE_* blobs)
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find strategies -type f -name '*.conf' | sort)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No .conf files found"
+            exit 0
+          fi
+
+          for f in "${files[@]}"; do
+            touched=0
+
+            # 1) Удаляем " \\" и " \" (пробел + любые подряд идущие \)
+            if grep -qE ' \\+' "$f" 2>/dev/null; then
+              sed -i -E 's/ \\+//g' "$f"
+              touched=1
+            fi
+
+            # 2) ACTIVE_* → оригинальные имена (по SHA256)
+            if grep -qE 'ACTIVE_(DISCORD|GAME)_UDP\.bin' "$f" 2>/dev/null; then
+              sed -i \
+                -e 's/ACTIVE_DISCORD_UDP\.bin/quic_initial_steamcommunity_com.bin/g' \
+                -e 's/ACTIVE_GAME_UDP\.bin/quic_initial_4pda_to.bin/g' \
+                "$f"
+              touched=1
+            fi
+
+            # 3) Пути Keenetic/Entware → OpenWrt
+            if grep -qE '/opt/(etc/nfqws2?|var/log)/' "$f" 2>/dev/null; then
+              sed -i \
+                -e 's|/opt/etc/nfqws2/|/etc/nfqws2/|g' \
+                -e 's|/opt/etc/nfqws/|/etc/nfqws/|g' \
+                -e 's|/opt/var/log/|/var/log/|g' \
+                "$f"
+              touched=1
+            fi
+
+            if [ "$touched" -eq 1 ] && ! git diff --quiet -- "$f"; then
+              echo "fixed: $f"
+            fi
+          done
+
+      - name: Test menu and strategies
+        run: |
+          set -e
+          if ! command -v busybox >/dev/null || ! command -v shellcheck >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y busybox shellcheck
+          fi
+          scripts=(nfqws-menu.sh modules/*.sh strategies/lists/as.sh strategies/verification/*.sh tests/*.sh)
+          shellcheck -s busybox -S warning "${scripts[@]}"
+          for file in "${scripts[@]}" strategies/nfqws*/*.conf; do
+            bash -n "$file"
+            busybox ash -n "$file"
+          done
+          bash tests/regression.sh
+          # Exercise BusyBox awk, sort and sh even on a runner with GNU utilities.
+          applets=$(mktemp -d)
+          trap 'rm -rf "$applets"' EXIT
+          for applet in ash sh awk sort sed grep tr; do
+            ln -s "$(command -v busybox)" "$applets/$applet"
+          done
+          PATH="$applets:$PATH" busybox ash tests/regression.sh
 
       - name: Sync MODULES_SUMS and MODULES_BUILD in nfqws-menu.sh
         run: |
@@ -102,7 +166,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add nfqws-menu.sh SHA256SUMS strategies/blobs/SHA256SUMS
+          git add nfqws-menu.sh SHA256SUMS strategies/
 
           if git diff --cached --quiet; then
             echo "SHA256SUMS unchanged — nothing to commit"

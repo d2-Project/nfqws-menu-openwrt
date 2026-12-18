@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/tgws.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/tgws.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # ---------------------------------------------------------------------------
@@ -415,6 +418,8 @@ tg_ws_proxy_rs_probe() {
     scrub_and_source() {
       tr -d '\r' < "$1" > "/tmp/tgws-conf.$$" 2>/dev/null || true
       if [ -f "/tmp/tgws-conf.$$" ]; then
+        # Generated at runtime from the local service configuration.
+        # shellcheck source=/dev/null
         . "/tmp/tgws-conf.$$" 2>/dev/null || true
         rm -f "/tmp/tgws-conf.$$"
       fi

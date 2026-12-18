@@ -1,9 +1,14 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/awg.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/awg.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
+AWG_OPENWRT_CHECK_URL="https://raw.githubusercontent.com/2Grey/awg-openwrt/master/amneziawg-check.sh"
+AWG_OPENWRT_INSTALL_URL="https://raw.githubusercontent.com/2Grey/awg-openwrt/master/amneziawg-feed-install.sh"
 
 install_awg_openwrt() {
   local extra_arg="$1"

@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # nfqws-menu.sh — интерактивное меню установки/управления
 # nfqws-keenetic / nfqws2-keenetic / nfqws-keenetic-web для OpenWrt
 # Форк: https://github.com/d2-Project/nfqws-menu-openwrt (адаптация nfqws-menu под OpenWrt)
@@ -15,7 +16,6 @@ trap '' USR1 2>/dev/null || true
 SCRIPT_VERSION="0.3.2"
 
 RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
-STRATEGIES_API="https://api.github.com/repos/d2-Project/nfqws-menu-openwrt/contents/strategies"
 
 # Туннели для fallback-скачивания, если основной канал недоступен (DPI и т.п.)
 # Порядок = приоритет. opkgtun0 / opgktun0 — резервные туннельные интерфейсы.
@@ -43,14 +43,12 @@ if [ -t 1 ]; then
   RED="${ESC}[0;31m"
   GREEN="${ESC}[0;32m"
   YELLOW="${ESC}[1;33m"
-  BLUE="${ESC}[0;34m"
   CYAN="${ESC}[0;36m"
-  MAGENTA="${ESC}[0;35m"
   DIM="${ESC}[2m"
   NC="${ESC}[0m"
   BOLD="${ESC}[1m"
 else
-  RED= GREEN= YELLOW= BLUE= CYAN= MAGENTA= DIM= NC= BOLD=
+  RED='' GREEN='' YELLOW='' CYAN='' DIM='' NC='' BOLD=''
 fi
 
 # ---------------------------------------------------------------------------
@@ -75,6 +73,8 @@ GH_RAW_FAILED=0
 GH_CDN_PREF=""
 FALLBACK_IFACE_PREF=""
 TG_WS_PROXY_RS_BIN="/usr/bin/tg-ws-proxy-rs"
+# Used by service.sh before tgws.sh is loaded.
+# shellcheck disable=SC2034
 TG_WS_PROXY_RS_INIT="/etc/init.d/tg-ws-proxy-rs"
 
 CONF_BASE_DIR="/etc"
@@ -195,7 +195,7 @@ detect_os() {
 # Язык UI (${CONF_BASE_DIR}/nfqws-menu/nfqws-menu.lang, env NFQWS_MENU_LANG / NFQWS_MENU_UTF8)
 # ---------------------------------------------------------------------------
 UI_LANG_FILE="${CONF_BASE_DIR}/nfqws-menu/nfqws-menu.lang"
-if [ ! -f "$UI_LANG_FILE" ] && [ -f "${CONF_BASE_DIR}/nfqws-menu.lang" ]; then
+if [ "${NFQWS_MENU_LIB_ONLY:-0}" != 1 ] && [ ! -f "$UI_LANG_FILE" ] && [ -f "${CONF_BASE_DIR}/nfqws-menu.lang" ]; then
   mkdir -p "${CONF_BASE_DIR}/nfqws-menu" 2>/dev/null || true
   mv "${CONF_BASE_DIR}/nfqws-menu.lang" "$UI_LANG_FILE" 2>/dev/null || \
     cp "${CONF_BASE_DIR}/nfqws-menu.lang" "$UI_LANG_FILE" 2>/dev/null || true
@@ -229,11 +229,12 @@ ui_detect_default_lang() {
   echo "en"
 }
 
+# Install and list prompts are read by lazy-loaded modules.
+# shellcheck disable=SC2034
 ui_apply_lang() {
   UI_LANG="$1"
   case "$UI_LANG" in
     ru)
-      UI_UTF8=1
       RUN_MARK=" ⚡"
       UPD_MARK=" ⭡"
       LBL_UPD_LEGEND="⭡ — доступна новая версия"
@@ -276,7 +277,6 @@ ui_apply_lang() {
       ;;
     *)
       UI_LANG="en"
-      UI_UTF8=0
       RUN_MARK=" *"
       UPD_MARK=" ⭡"
       LBL_UPD_LEGEND="⭡ — newer version available"
@@ -331,6 +331,10 @@ UPD_TTL="${NFQWS_MENU_UPDATE_TTL:-600}"   # 10 мин
 UPD_REDRAW=0
 UPD_JOB=""
 MENU_PID=""
+REMOTE_PID=""
+UPX_STOPPED=""
+STRATEGY_BACKUP=""
+STRATEGY_STAGE=""
 
 menu_change_language() {
   if [ "$UI_LANG" = "ru" ]; then
@@ -360,6 +364,8 @@ read_menu() {
 # Сбросить буфер stdin, чтобы «Enter» от установщика не проглатывал следующий read.
 drain_stdin() {
   local _ds
+  # BusyBox ash supports timed reads.
+  # shellcheck disable=SC3045
   while read -r -t 0 _ds 2>/dev/null; do
     read -r _ds 2>/dev/null || break
   done
@@ -420,6 +426,8 @@ RUNTIME_CACHE_DIR="/tmp/nfqws-menu"
 MODULES_DIR="${CACHE_DIR}/modules"
 # Маркер: файл запущен как ядро меню, а не подключён как библиотека.
 # По нему modules/*.sh понимают, что их source'ят, а не запускают напрямую.
+# Checked by each module when sourced.
+# shellcheck disable=SC2034
 NFQWS_MENU_CORE=1
 
 cache_strategy_path() {
@@ -434,7 +442,10 @@ save_strategy_cache() {
   [ -f "$src" ] && [ -s "$src" ] || return 1
   dest=$(cache_strategy_path "$ver" "$name")
   mkdir -p "$(dirname "$dest")" 2>/dev/null || true
-  cp "$src" "$dest" 2>/dev/null || return 1
+  if ! cp "$src" "$dest.new.$$" || ! mv -f "$dest.new.$$" "$dest"; then
+    rm -f "$dest.new.$$"
+    return 1
+  fi
   return 0
 }
 
@@ -820,7 +831,7 @@ file_sha256() {
     # GNU coreutils ставит "\\" перед строкой, если в имени файла есть
     # обратный слэш (Windows-путь) — хэш от этого не меняется, но
     # сравнение с манифестом ломается, поэтому чистим.
-    sha256sum "$f" 2>/dev/null | awk '{print $1}' | tr -d '\\'
+    sha256sum "$f" 2>/dev/null | awk '{sub(/^\\/, "", $1); print $1}'
   elif command -v openssl >/dev/null 2>&1; then
     openssl dgst -sha256 "$f" 2>/dev/null | awk '{print $NF}'
   else
@@ -903,36 +914,9 @@ blob_expected_sha256() {
 # ---------------------------------------------------------------------------
 # $1=url  [$2=min_bytes, по умолчанию 8000; для коротких installers — 2000]
 
-# Убить зависшие sh /tmp/nfqws-remote-*.sh (обрыв SSH / Ctrl+C / дубли)
-_kill_stale_remote_sh() {
-  local _self="$$" _pid _rest
-  if command -v pkill >/dev/null 2>&1; then
-    pkill -9 -f '/tmp/nfqws-remote-[0-9][0-9]*\.sh' 2>/dev/null || true
-  fi
-  # BusyBox ps: PID в 1-м поле; grep [n] — без себя в выводе grep
-  ps 2>/dev/null | grep -E '[n]fqws-remote-[0-9]+\.sh' | while read -r _pid _rest; do
-    case "$_pid" in ''|*[!0-9]*) continue ;; esac
-    [ "$_pid" = "$_self" ] && continue
-    kill -9 "$_pid" 2>/dev/null || true
-  done
-  rm -f /tmp/nfqws-remote-*.sh 2>/dev/null || true
-}
-
-_run_remote_sh_restore_traps() {
-  if [ -n "${MENU_PID:-}" ]; then
-    trap 'upd_cleanup' EXIT
-    trap 'upd_cleanup; exit 129' HUP
-    trap 'upd_cleanup; exit 130' INT
-    trap 'upd_cleanup; exit 143' TERM
-  else
-    trap - EXIT HUP INT TERM
-  fi
-}
-
 run_remote_sh() {
-  local url="$1" min_bytes="${2:-8000}" tmp rc=0 _rpid="" ver="" h="" sz=""
+  local url="$1" min_bytes="${2:-8000}" tmp rc=0 ver="" h="" sz=""
   shift 2 2>/dev/null || shift $#
-  _kill_stale_remote_sh
   tmp="/tmp/nfqws-remote-$$.sh"
   # anti-cache: raw.githubusercontent.com иногда отдаёт старый main
   case "$url" in
@@ -940,13 +924,9 @@ run_remote_sh() {
       url="${url%%\?*}?t=$(date +%s)"
       ;;
   esac
-  # при HUP/INT/TERM/EXIT — гарантированно убить дочерний remote, иначе остаются зомби sh
-  trap 'if [ -n "${_rpid:-}" ]; then kill -9 "$_rpid" 2>/dev/null || true; fi; rm -f /tmp/nfqws-remote-$$.sh 2>/dev/null; _run_remote_sh_restore_traps' EXIT HUP INT TERM
-
   if ! download_sh_validated "$url" "$tmp" "$min_bytes"; then
     error "Не удалось скачать целый скрипт: $url"
     rm -f "$tmp"
-    _run_remote_sh_restore_traps
     return 1
   fi
 
@@ -970,15 +950,14 @@ run_remote_sh() {
   # фон + wait: гарантированный kill по PID при обрыве или отмене
   if [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
     sh "$tmp" "$@" < /dev/tty > /dev/tty 2>&1 &
-    _rpid=$!
+    REMOTE_PID=$!
   else
     sh "$tmp" "$@" &
-    _rpid=$!
+    REMOTE_PID=$!
   fi
-  wait "$_rpid" 2>/dev/null || rc=$?
-  _rpid=""
+  wait "$REMOTE_PID" 2>/dev/null || rc=$?
+  REMOTE_PID=""
   rm -f "$tmp"
-  _run_remote_sh_restore_traps
   drain_stdin
   return "$rc"
 }
@@ -1008,22 +987,22 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="6b51ec04db7e7473"
+MODULES_BUILD="1fe191b5b191c0e1"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
-awg fc955171b0ccf6a84a5b1603215de354b77ccffb9e0d9aba10d91c2b9df85eb2
-blobs 9aa6e26c73671d9db0f8b2accb7a92c2322eed92b0f71680149b4de4b2c12b5b
-dns fca6691dc757afdc11f6b1be71fd1d8dc62c178fdb06ce2debc97621e83fea22
-dpi-detector 86ad91ec5a643c7d97c2d0391c898ac2a422ed596cdba646f5cc06327d176f2f
-hosts 41b9c9f17405b5e4c94af0d36bc9e5e134000b09562be6cf27f0fba9f6fe8fa1
-install bc2823acd6981ee244bfbd5fccbea3f135bc880e3f5e2ca4a2be370274abcf3a
-lists 2c81cde24653c4ae66d81cc712c67db12dd45238bfaa69f92b696fb35a48e843
-magitrickle 4a2f80c6421f78e8c919302d62293916d02a613c7e8bd90d5210e1d6e1e5b8d7
-service 5eaf2c14818e8784f46c0cb01b7e47020c27ed9566b0c1bfa76613bc1944e6c0
-strategy 3c2e79acfb1a2201703bc4caf754ab86ae0a01c8c57c50ee6f58c2aea25070fb
-telemt 2e134e93c71b1d36af130eb52f3c8d922c59d8bca61788dbef72dcc731fb5866
-tgws e88a1b51c492501833fb8cabbabc9b2d23e7d6b7ee4e474140f8b70cf135d829
+awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
+blobs 90ce607af4d7d94cf5b6a83889e912c1805d2adceaf9f06b61a802fc5c3d1ad5
+dns edb48d71369cedd094af1320246dba2001a06c17a305dad57fe73844f5e58e98
+dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
+hosts 634bf3b58ad70fc9f206f9b491f76d8f34bf9cede499ac9e41eea8f01bcfeb88
+install aa9a397fd49e88fef7b9710d4b27943141c044ee6207e0f27ca5a042ad90892a
+lists f398cb323bc68f7152fc3b17a7c886f78d9da60698361abceaac92a8aaa7eca7
+magitrickle ee7f35e227819b4632c97d90b06d7b1dfd8947cb83a18a78ad18bd16fd5464fb
+service 7b1b63cb2520ce48819e1a593125d362e9bbd31e905a2b113814e39fdff75ce4
+strategy 28c394128461efd00152b5aa598fecaa6f2d7143ee63d78eeaafd71fd81e5ba0
+telemt 34db2ac8858370c1bd09658553ec5358c84750dfd0c84db6b2dbc0e6a9d10764
+tgws 206084199acdbdad50bdb2b61d0628ac1675672b464b8d56922bf50d320cef63
 "
 
 # Зависимости модуля: что должно быть подключено до него.
@@ -1248,10 +1227,37 @@ service_restart() {
 
 # Бэкап файла с меткой времени
 backup_file() {
-  local f="$1" dest
+  local f="$1" stamp n=0 dest old
+  LAST_BACKUP=""
   [ -f "$f" ] || return 0
-  dest="${f}.bak.$(date +%Y%m%d%H%M%S)"
-  cp -a "$f" "$dest" && info "Бэкап: $dest"
+  stamp=$(date +%Y%m%d%H%M%S) || return 1
+  while :; do
+    dest=$(printf '%s.bak.%s.%04d' "$f" "$stamp" "$n")
+    [ -e "$dest" ] || break
+    n=$((n + 1))
+  done
+  cp -p "$f" "$dest" || { rm -f "$dest"; return 1; }
+  LAST_BACKUP="$dest"
+  info "Бэкап: $LAST_BACKUP"
+  # Only rotate numbered backups created by this version.
+  for old in "$f".bak.??????????????.????; do
+    [ -f "$old" ] || continue
+    case "${old#"$f.bak."}" in *[!0-9.]*) continue ;; esac
+    [ "$old" = "$dest" ] || printf '%s\n' "$old"
+  done | sort -r | sed '1,4d' | while IFS= read -r old; do
+    rm -f "$old" || warn "Не удалось удалить $old"
+  done
+}
+
+replace_file() {
+  local src="$1" dest="$2" stage="$2.new.$$"
+  [ -s "$src" ] || return 1
+  if cp "$src" "$stage" && backup_file "$dest" && mv -f "$stage" "$dest"; then
+    return 0
+  fi
+  rm -f "$stage"
+  error "Ошибка записи $dest"
+  return 1
 }
 
 # Атомарная sed-фильтрация файла (защита от усечения при сбое записи)
@@ -1349,11 +1355,11 @@ _conf_set_kv() {
 _arch_normalize() {
   case "$1" in
     aarch64*|arm64*)                    echo "aarch64" ;;
-    armv7*|armv6*|arm*|armhf*)          echo "armv7" ;;
-    mipsel*|mipselsf*|mips64el*)        echo "mipsel" ;;
-    mips*|mipssf*)                      echo "mips" ;;
+    arm*                     )          echo "armv7" ;;
+    mipsel*|mips64el*          )        echo "mipsel" ;;
+    mips*        )                      echo "mips" ;;
     x86_64*|amd64*|x64*)                echo "x86_64" ;;
-    i[3-6]86*|x86*|i686*)               echo "x86" ;;
+    i[3-6]86*|x86*      )               echo "x86" ;;
     *)                                  echo "" ;;
   esac
 }
@@ -1587,7 +1593,7 @@ is_installed() {
 # Без grep/sed/head — один shell-цикл по кэшу
 pkg_version() {
   local line pref
-  [ -n "$OPKG_INSTALLED_CACHE" ] || refresh_opkg_cache
+  [ -n "$OPKG_INSTALLED_CACHE" ] && [ "${OPKG_CACHE_DIRTY:-1}" = 0 ] || refresh_opkg_cache
   pref="$1 - "
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -1960,6 +1966,8 @@ need_nfqws_installed() {
 }
 
 # $1 = allow_both (1|0). Ставит NFQWS_VER = 1|2|both
+# NFQWS_VER is the result consumed by the calling module.
+# shellcheck disable=SC2034
 pick_nfqws_ver() {
   local allow_both="${1:-0}" c
   if [ "$HAS_NFQWS1" -eq 1 ] && [ "$HAS_NFQWS2" -eq 1 ]; then
@@ -2068,10 +2076,10 @@ inject_rkn_into_mode_list() {
     info "MODE_LIST уже содержит $hostlist_arg"
     mode_ok=1
   elif grep -qE '^[[:space:]]*MODE_LIST=' "$conf" 2>/dev/null; then
-    [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
+    [ "$skip_backup" = "1" ] || { backup_file "$conf" || return 1; skip_backup=1; }
     # Вставляем --hostlist=...rkn.list перед закрывающей кавычкой.
     # awk надёжнее busybox sed (пробелы, пустые кавычки, CRLF, single quotes).
-    tmp_conf="/tmp/nfqws-mode-$$.conf"
+    tmp_conf="$conf.mode.$$"
     awk -v arg="$hostlist_arg" '
       BEGIN { done=0 }
       /^[[:space:]]*MODE_LIST=/ && !done {
@@ -2112,8 +2120,8 @@ inject_rkn_into_mode_list() {
     fi
   else
     # MODE_LIST отсутствует — создаём с user.list + rkn
-    [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
-    printf '\nMODE_LIST="--hostlist=%s %s"\n' "$user_list" "$hostlist_arg" >> "$conf"
+    [ "$skip_backup" = "1" ] || { backup_file "$conf" || return 1; skip_backup=1; }
+    printf '\nMODE_LIST="--hostlist=%s %s"\n' "$user_list" "$hostlist_arg" >> "$conf" || return 1
     info "MODE_LIST создан с user.list и rkn.list"
     _RKN_CONF_CHANGED=1
     mode_ok=1
@@ -2121,7 +2129,7 @@ inject_rkn_into_mode_list() {
 
   # --- 2) CUSTOM: --hostlist-exclude=.../rkn.list перед --ipset=.../ipset.list ---
   # Работаем строго внутри NFQWS_ARGS_CUSTOM="...|\047...\047", по 1 exclude на профиль (--new). Идемпотентно.
-  tmp_conf="/tmp/nfqws-rkn-ex-$$.conf"
+  tmp_conf="$conf.rkn.$$"
   if awk -v rkn_ex="$exclude_arg" '
     function add_ex(s) {
       if (index(s, rkn_ex) > 0) { profile_has_rkn=1; return s }
@@ -2199,14 +2207,15 @@ inject_rkn_into_mode_list() {
       fi
       rm -f "$tmp_conf"
     else
-      [ "$skip_backup" = "1" ] || { backup_file "$conf"; skip_backup=1; }
-      mv "$tmp_conf" "$conf"
+      [ "$skip_backup" = "1" ] || { backup_file "$conf" || return 1; skip_backup=1; }
+      mv "$tmp_conf" "$conf" || return 1
       _RKN_CONF_CHANGED=1
       info "В CUSTOM добавлен $exclude_arg (IP-профили)"
     fi
   else
     rm -f "$tmp_conf"
     warn "Не удалось обработать NFQWS_ARGS_CUSTOM для exclude rkn.list"
+    return 1
   fi
 
   [ "$mode_ok" -eq 1 ] || return 1
@@ -2220,12 +2229,13 @@ hdp_installed() {
 }
 
 reload_dns_service() {
-  if [ -x /etc/init.d/dnsmasq ]; then
-    /etc/init.d/dnsmasq reload 2>/dev/null || /etc/init.d/dnsmasq restart 2>/dev/null || true
+  local init="$INIT_BASE_DIR/dnsmasq"
+  if [ -x "$init" ] && { "$init" reload || "$init" restart; }; then
     info "dnsmasq перечитан."
-  else
-    warn "dnsmasq не найден — перезапустите DNS-сервис вручную."
+    return 0
   fi
+  error "Не удалось перечитать dnsmasq"
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -2295,7 +2305,8 @@ update_self() {
   SCRIPT_PATH="$dest"
   export SCRIPT_PATH
   ensure_menu_symlink
-  trap - USR1 HUP TERM EXIT 2>/dev/null || true
+  upd_cleanup
+  trap - USR1 HUP INT TERM EXIT 2>/dev/null || true
   trap '' USR1 2>/dev/null || true
   info "Перезапуск меню..."
   exec sh "$dest"
@@ -2304,9 +2315,9 @@ update_self() {
 # ---------------------------------------------------------------------------
 # 10–14. Утилиты
 # ---------------------------------------------------------------------------
+# Shared by service.sh and dpi-detector.sh.
+# shellcheck disable=SC2034
 DPI_DETECTOR_INSTALL_URL="https://raw.githubusercontent.com/Runnin4ik/dpi-detector/rust/install.sh"
-AWG_OPENWRT_INSTALL_URL="https://raw.githubusercontent.com/2Grey/awg-openwrt/master/amneziawg-feed-install.sh"
-AWG_OPENWRT_CHECK_URL="https://raw.githubusercontent.com/2Grey/awg-openwrt/master/amneziawg-check.sh"
 
 # dpi-detector: приоритет /usr/bin (OpenWrt), fallback /usr/local/bin или /tmp
 dpi_detector_bin() {
@@ -2560,12 +2571,19 @@ upd_release_tag_any() {   # $1 = owner/repo
   _upd_fetch_release_tag_api "https://api.github.com/repos/$1/releases?per_page=1"
 }
 
+upd_abort() {
+  local pid
+  for pid in $2; do kill "$pid" 2>/dev/null || true; done
+  rm -f "$1" "$1".* 2>/dev/null || true
+  exit 0
+}
+
 # Версии с сервера в кэш (параллельно в фоне). Проверяются только установленные.
 upd_check_bg() {
   local tmp="${UPD_CACHE}.tmp.$$" pids="" pid pair pkg repo f ver
   mkdir -p "$RUNTIME_CACHE_DIR" 2>/dev/null || true
   : > "$tmp" || return 1
-  trap 'for _p in $pids; do kill "$_p" 2>/dev/null || true; done; rm -f "$tmp" "${tmp}".* 2>/dev/null || true; exit 0' TERM HUP INT
+  trap 'upd_abort "$tmp" "$pids"' TERM HUP INT
 
   ( ver=$(upd_menu_version 2>/dev/null) || ver=""
     [ -n "$ver" ] && printf 'menu %s\n' "$ver" > "${tmp}.menu" ) &
@@ -2597,6 +2615,7 @@ upd_check_bg() {
 
   for pid in $pids; do
     wait "$pid" 2>/dev/null || true
+    pids=${pids#*"$pid"}
   done
   for f in "${tmp}".*; do
     [ -s "$f" ] && cat "$f" >> "$tmp" 2>/dev/null || true
@@ -2631,80 +2650,58 @@ upd_cache_fresh() {
   [ $((now - checked)) -lt "$UPD_TTL" ]
 }
 
-# PID-файл + завершение чужих/осиротевших экземпляров меню.
-# После обрыва SSH старый процесс часто крутит read -t вхолостую (100% CPU).
+# Блокировка одного экземпляра. Активную сессию не прерываем.
 MENU_PIDFILE="/tmp/nfqws-menu.pid"
 
-_menu_is_menu_pid() {
-  local p="$1" c
-  [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] || return 1
-  c=$(tr -d '\0' < "/proc/$p/cmdline" 2>/dev/null)
-  # без широкого */nfqws-menu*: под него попадали tail/vim/less на файлах меню
-  case "$c" in
-    *nfqws-menu.sh*|*'/bin/menu'*|*'/usr/bin/menu'*) return 0 ;;
-  esac
-  return 1
-}
-
-_menu_kill_pid() {
-  local p="$1"
-  [ -n "$p" ] && [ "$p" != "$$" ] || return 0
-  kill -TERM "$p" 2>/dev/null || true
-  sleep 1
-  kill -KILL "$p" 2>/dev/null || true
-}
-
-_menu_cleanup_orphan_pid() {
-  local p="$1"
-  _menu_is_menu_pid "$p" || return 0
-  warn "Лишний процесс меню (PID $p) — завершаем..."
-  _menu_kill_pid "$p"
-  rm -f /tmp/nfqws-*."$p" /tmp/nfqws-*-"$p" /tmp/nfqws-*."$p".* /tmp/nfqws-*-"$p".* 2>/dev/null || true
-}
-
-# Убить другие копии меню (1 проход ps w | awk вместо 100+ tr по /proc/*/cmdline).
 ensure_single_instance() {
-  local old p candidates ps_out
-  old=""
-  [ -r "$MENU_PIDFILE" ] && IFS= read -r old < "$MENU_PIDFILE" 2>/dev/null || true
-  old=$(printf '%s' "$old" | tr -d ' \t\r\n')
-  if [ -n "$old" ] && [ "$old" != "$$" ] && [ "$old" != "$PPID" ] && kill -0 "$old" 2>/dev/null; then
-    if _menu_is_menu_pid "$old"; then
-      warn "Предыдущее меню (PID $old) — завершаем..."
-      _menu_kill_pid "$old"
+  local old="" lock="$MENU_PIDFILE.lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    IFS= read -r old < "$lock/pid" || return 1
+    case "$old" in ''|*[!0-9]*) return 1 ;; esac
+    if kill -0 "$old" 2>/dev/null; then
+      error "Меню уже запущено (PID $old)"
+      return 1
     fi
+    # Serialize recovery of a lock left after SIGKILL.
+    mkdir "$lock/recover" 2>/dev/null || return 1
+    if [ "$(cat "$lock/pid" 2>/dev/null)" != "$old" ]; then
+      rmdir "$lock/recover"
+      return 1
+    fi
+    rm -f "$lock/pid"
+    rmdir "$lock/recover" && rmdir "$lock" && mkdir "$lock" || return 1
   fi
-  ps_out=$(ps w 2>/dev/null || ps 2>/dev/null || true)
-  if [ -n "$ps_out" ]; then
-    candidates=$(printf '%s\n' "$ps_out" | awk -v self="$$" -v pp="$PPID" '
-      $1 ~ /^[0-9]+$/ && $1 != self && $1 != pp &&
-      ($0 ~ /nfqws-menu\.sh/ || $0 ~ /(\/usr)?\/bin\/menu([[:space:]]|$)/) {
-        print $1
-      }
-    ')
-    for p in $candidates; do
-      _menu_cleanup_orphan_pid "$p"
-    done
-  else
-    for p in /proc/[0-9]*; do
-      [ -r "$p/cmdline" ] || continue
-      p=${p#/proc/}
-      [ "$p" = "$$" ] && continue
-      [ "$p" = "$PPID" ] && continue
-      _menu_cleanup_orphan_pid "$p"
-    done
+  if ! printf '%s\n' "$$" > "$lock/pid"; then
+    rm -f "$lock/pid"
+    rmdir "$lock"
+    return 1
   fi
-  case "$MENU_PIDFILE" in
-    */*) mkdir -p "${MENU_PIDFILE%/*}" 2>/dev/null || true ;;
-  esac
-  printf '%s\n' "$$" > "$MENU_PIDFILE"
-  return 0
+  MENU_PID=$$
+  trap 'upd_cleanup' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  printf '%s\n' "$$" > "$MENU_PIDFILE" || return 1
 }
 
 upd_cleanup() {
-  [ -n "${UPD_JOB:-}" ] && kill "$UPD_JOB" 2>/dev/null
-  rm -f "${UPD_CACHE}.tmp.$$" 2>/dev/null
-  rm -f "${MENU_PIDFILE:-/tmp/nfqws-menu.pid}" 2>/dev/null
+  [ -n "${MENU_PID:-}" ] || return 0
+  MENU_PID=""
+  trap '' HUP INT TERM
+  if [ -n "${REMOTE_PID:-}" ]; then
+    kill -KILL "$REMOTE_PID" 2>/dev/null || true
+    wait "$REMOTE_PID" 2>/dev/null || true
+    REMOTE_PID=""
+  fi
+  [ -z "${UPD_JOB:-}" ] || { kill "$UPD_JOB" 2>/dev/null || true; wait "$UPD_JOB" 2>/dev/null || true; }
+  [ -z "${UPX_STOPPED:-}" ] || upx_resume || true
+  [ -z "${STRATEGY_BACKUP:-}" ] || strategy_rollback || true
+  [ -z "${STRATEGY_STAGE:-}" ] || rm -f "$STRATEGY_STAGE" "$STRATEGY_STAGE.tmp.$$" "$STRATEGY_STAGE.mode.$$" "$STRATEGY_STAGE.rkn.$$"
+  rm -f "${UPD_CACHE}.tmp.$$" 2>/dev/null || true
+  if [ "$(cat "$MENU_PIDFILE.lock/pid" 2>/dev/null)" = "$$" ]; then
+    rm -f "$MENU_PIDFILE" "$MENU_PIDFILE.lock/pid"
+    rmdir "$MENU_PIDFILE.lock" 2>/dev/null || true
+  fi
   rm -f /tmp/nfqws-*."$$" /tmp/nfqws-*-"$$" /tmp/nfqws-*."$$".* /tmp/nfqws-*-"$$".* 2>/dev/null || true
   return 0
 }
@@ -2712,13 +2709,7 @@ upd_cleanup() {
 # Один раз при входе в меню: подписка на сигнал и, если кэш устарел, фоновый
 # процесс. Кэш свежий — метки рисуются сразу, без единого запроса.
 upd_start() {
-  MENU_PID=$$
   trap 'UPD_REDRAW=1' USR1 2>/dev/null || true
-  trap 'upd_cleanup' EXIT
-  # обрыв SSH / kill / Ctrl+C — сразу выходим, не оставляем зомби с 100% CPU
-  trap 'upd_cleanup; exit 129' HUP
-  trap 'upd_cleanup; exit 130' INT
-  trap 'upd_cleanup; exit 143' TERM
   # NFQWS_MENU_UPDATE_BG=0 — без фоновой проверки (без второго кадра)
   case "${NFQWS_MENU_UPDATE_BG:-1}" in
     0|false|FALSE|no|NO) return 0 ;;
@@ -2843,7 +2834,8 @@ read_choice() {
         _check_upd_redraw && return 1
         break
       fi
-      if read -r -t 1 "$_var" 2>/dev/null; then
+      # shellcheck disable=SC3045
+    if read -r -t 1 "${_var?}" 2>/dev/null; then
         return 0
       fi
       if [ ! -t 0 ]; then
@@ -2866,46 +2858,45 @@ read_choice() {
 # Главное меню
 # ---------------------------------------------------------------------------
 # Выполнить пункт главного меню ($1 = 1..8|10..14|S|U|77|88|99).
-# return: 0 ок, 2 выход (0/00), 1 неизвестный пункт.
+# Передаём код операции вызывающему коду.
 # Тело пункта лежит в модуле (modules/<name>.sh) и подгружается здесь,
 # чтобы ядро оставалось компактным; module_need кэширует загрузку.
 run_menu_choice() {
   local choice="$1"
   case "$choice" in
-    1)  module_need install || return 1; menu_install_nfqws || true ;;
-    2)  module_need strategy || return 1; menu_strategy || true ;;
-    3)  module_need lists || return 1; update_ipset_list || true ;;
-    4)  module_need lists || return 1; update_rkn_list || true ;;
-    5)  module_need dns || return 1; menu_dot_doh || true ;;
-    6)  module_need blobs || return 1; menu_change_fake_blob || true ;;
-    7)  module_need hosts || return 1; menu_update_hosts || true ;;
-    8)  module_need dns || return 1; menu_dns_manage || true ;;
-    10) module_need dpi-detector || return 1; menu_dpi_detector || true ;;
-    11) module_need awg || return 1; menu_awg_openwrt || true ;;
-    12) module_need magitrickle || return 1; menu_magitrickle || true ;;
+    1)  module_need install || return 1; menu_install_nfqws ;;
+    2)  module_need strategy || return 1; menu_strategy ;;
+    3)  module_need lists || return 1; update_ipset_list ;;
+    4)  module_need lists || return 1; update_rkn_list ;;
+    5)  module_need dns || return 1; menu_dot_doh ;;
+    6)  module_need blobs || return 1; menu_change_fake_blob ;;
+    7)  module_need hosts || return 1; menu_update_hosts ;;
+    8)  module_need dns || return 1; menu_dns_manage ;;
+    10) module_need dpi-detector || return 1; menu_dpi_detector ;;
+    11) module_need awg || return 1; menu_awg_openwrt ;;
+    12) module_need magitrickle || return 1; menu_magitrickle ;;
     # 15/16 — алиасы старой нумерации (совместимость)
-    13|15) module_need telemt || return 1; menu_telemt || true ;;
-    14|16) module_need tgws || return 1; menu_tg_ws_proxy_rs || true ;;
-    S|s) menu_service || true ;;
-    U|u) module_need service || return 1; opkg_upgrade_all || true ;;
+    13|15) module_need telemt || return 1; menu_telemt ;;
+    14|16) module_need tgws || return 1; menu_tg_ws_proxy_rs ;;
+    S|s) menu_service ;;
+    U|u) module_need service || return 1; opkg_upgrade_all ;;
     77) menu_change_language; return 0 ;;
-    88) menu_remove || true ;;
-    99) update_self || true ;;
+    88) menu_remove ;;
+    99) update_self ;;
     00|0|"")
       info "$LBL_00."
-      return 2
+      return 0
       ;;
     *) warn "${LBL_INVALID:-Invalid menu option}"; return 1 ;;
   esac
-  return 0
 }
 
 main_menu() {
   detect_os
-  ensure_single_instance
+  ensure_single_instance || exit 1
   [ "${OPKG_CACHE_DIRTY:-1}" = "1" ] && refresh_opkg_cache
   upd_start
-  local os_tag="OpenWrt" choice rc
+  local os_tag="OpenWrt" choice
   [ "$ROUTER_OS" = "generic" ] && os_tag="Linux"
   while true; do
     clear 2>/dev/null || true
@@ -2948,10 +2939,8 @@ main_menu() {
       exit 1      # stdin закрыт: как и раньше, выходим из меню
     fi
 
-    # При set -e return 1/2 из run_menu_choice не должен прерывать цикл до проверки rc
-    rc=0
-    run_menu_choice "$choice" || rc=$?
-    [ "$rc" = 2 ] && exit 0
+    run_menu_choice "$choice" || warn "Операция завершилась с ошибкой."
+    case "$choice" in 00|0|"") exit 0 ;; esac
     [ "$choice" = "77" ] && continue
 
     # После внешних установщиков stdin часто «грязный» — чистим перед паузой;
@@ -3006,7 +2995,7 @@ export SCRIPT_PATH
 # Пустой вывод = help; «-» = неизвестно.
 resolve_menu_arg() {
   local a
-  a=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  a=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')
   case "$a" in
     -h|--help|help|h) printf '%s\n' "" ;;
     1|nfqws|install) printf '%s\n' "1" ;;
@@ -3075,10 +3064,9 @@ ensure_menu_symlink() {
 }
 
 # Не запускаем интерактивное меню, если скрипт подключён как библиотека (тесты)
-if [ "${NFQWS_MENU_LIB_ONLY:-0}" = "1" ]; then
-  return 0 2>/dev/null || exit 0
-fi
-if [ -n "${BASH_SOURCE:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then
+if [ "${NFQWS_MENU_LIB_ONLY:-0}" = 1 ] || { [ -n "${BASH_SOURCE:-}" ] && [ "$BASH_SOURCE" != "$0" ]; }; then
+  # Bash rejects return outside a sourced file. ash accepts it in either case.
+  # shellcheck disable=SC2317
   return 0 2>/dev/null || exit 0
 fi
 
@@ -3109,16 +3097,14 @@ detect_os
 
 # Быстрый запуск пункта: menu 14 | menu tgws | menu u | menu S …
 if [ -n "${1:-}" ]; then
-  ensure_single_instance
+  ensure_single_instance || exit 1
   echo
   printf '%s\n' "${CYAN}${BOLD}NFQWS-MENU v${SCRIPT_VERSION}${NC} → $1 ($_arg)"
   echo
   detect_arch 2>/dev/null || true
   rc=0
   run_menu_choice "$_arg" || rc=$?
-  [ "$rc" = 2 ] && exit 0
-  [ "$rc" = 1 ] && exit 1
-  exit 0
+  exit "$rc"
 fi
 
 main_menu

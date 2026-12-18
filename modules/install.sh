@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/install.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/install.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # ---------------------------------------------------------------------------
@@ -10,14 +13,9 @@
 # ---------------------------------------------------------------------------
 install_deps() {
   info "Установка зависимостей..."
-  pkg_update
-  pkg_install ca-certificates curl 2>/dev/null || {
-    pkg_install ca-certificates 2>/dev/null || true
-    pkg_install curl 2>/dev/null || true
-  }
-  if [ "$(pkg_backend)" = "opkg" ]; then
-    pkg_install wget-ssl 2>/dev/null || true
-    pkg_remove wget-nossl 2>/dev/null || true
+  pkg_update && pkg_install ca-certificates curl || return 1
+  if [ "$(pkg_backend)" = opkg ]; then
+    pkg_install wget-ssl 2>/dev/null || warn "wget-ssl недоступен, используем curl"
   fi
 }
 
@@ -28,67 +26,112 @@ ask_web_install() {
   fi
 }
 
-# Конфликт пакетов nfqws-keenetic ↔ nfqws2-keenetic: ставить вместе нельзя.
-# $1 = версия, которую ОСТАВЛЯЕМ (1|2) — противоположная удаляется вместе с web.
-# 0 = конфликта нет или устранён; 1 = пользователь отказался (вызов отменяет установку).
-resolve_nfqws_conflict() {
-  local keep="$1" other other_pkg
-  [ "$keep" = "1" ] && { other=2; other_pkg="nfqws2-keenetic"; } || { other=1; other_pkg="nfqws-keenetic"; }
-  is_installed "$other_pkg" || return 0
-  warn "Обнаружен ${other_pkg}. Пакеты конфликтуют — ставить вместе нельзя."
-  if ! confirm_no "Удалить ${other_pkg} (и веб-интерфейс)?"; then
-    warn "Установка отменена (${other_pkg} остаётся)."
-    return 1
+# Pre-fetch replacement and recovery packages before touching an installed version.
+stage_package() (
+  name="$1" dir="$2" version="${3:-}"
+  mkdir -p "$dir" && cd "$dir" || return 1
+  if [ "$(pkg_backend)" = apk ]; then
+    apk fetch "$name${version:+=}${version}" >&2 || return 1
+    set -- ./*.apk
+  else
+    opkg download "$name" >&2 || return 1
+    set -- ./*.ipk
+    if [ -n "$version" ]; then
+      case "$1" in
+        "./${name}_${version}_"*.ipk) ;;
+        *) error "Нет пакета $name версии $version для восстановления"; return 1 ;;
+      esac
+    fi
   fi
-  _stop_nfqws_hard "$other"
-  pkg_remove nfqws-keenetic-web "$other_pkg" 2>/dev/null || true
-  _stop_nfqws_hard "$other"
+  [ "$#" = 1 ] && [ -s "$1" ] || return 1
+  printf '%s/%s\n' "$dir" "${1#./}"
+)
+
+restore_install() {
+  trap '' HUP INT TERM
+  local failed=0
   refresh_opkg_cache
-  return 0
-}
-
-install_nfqws1() {
-  need_arch || return 1
-  info "Установка nfqws-keenetic (версия 1)..."
-  resolve_nfqws_conflict 1 || return 1
-  install_deps
-  ensure_openwrt_feed_key "nfqws-keenetic" || return 1
-  ensure_opkg_repo "nfqws-keenetic" "$(nfqws_feed_url nfqws-keenetic)"
-  if pkg_install nfqws-keenetic; then
-    refresh_opkg_cache
-    if is_installed "nfqws-keenetic"; then
-      info "nfqws-keenetic установлен."
-      ask_web_install
-    else
-      error "opkg не сообщил об ошибке, но пакет nfqws-keenetic не установлен."
-      return 1
-    fi
-  else
-    error "Не удалось установить nfqws-keenetic (конфликт или ошибка opkg)."
+  if [ -n "$tx_old_archive" ] && ! is_installed "$tx_other"; then
+    if is_installed "$tx_pkg"; then pkg_remove "$tx_pkg" || failed=1; fi
+    pkg_install "$tx_old_archive" || failed=1
+  fi
+  if [ -n "$tx_web_archive" ] && ! is_installed nfqws-keenetic-web; then
+    pkg_install "$tx_web_archive" || failed=1
+  fi
+  if [ -f "$tx_work/conf" ]; then
+    cp -p "$tx_work/conf" "$tx_conf.new.$$" && mv -f "$tx_conf.new.$$" "$tx_conf" || failed=1
+  fi
+  if [ "$tx_active" = 1 ]; then service_restart "$tx_init" || failed=1; fi
+  if [ "$failed" = 1 ]; then
+    error "Восстановление не завершено. Файлы сохранены в $tx_work"
     return 1
   fi
+  rm -rf "$tx_work"
 }
 
-install_nfqws2() {
-  need_arch || return 1
-  info "Установка nfqws2-keenetic (версия 2)..."
-  resolve_nfqws_conflict 2 || return 1
-  install_deps
-  ensure_openwrt_feed_key "nfqws2-keenetic" || return 1
-  ensure_opkg_repo "nfqws2-keenetic" "$(nfqws_feed_url nfqws2-keenetic)"
-  if pkg_install nfqws2-keenetic; then
-    refresh_opkg_cache
-    if is_installed "nfqws2-keenetic"; then
-      info "nfqws2-keenetic установлен."
-      ask_web_install
-    else
-      error "opkg не сообщил об ошибке, но пакет nfqws2-keenetic не установлен."
-      return 1
-    fi
+# ash can discard function locals before EXIT. Keep cleanup state in this subshell.
+install_core() (
+  tx_pkg="$1" archive="${2:-}"
+  tx_old_archive="" tx_web_archive="" tx_active=0 switching=0
+  case "$tx_pkg" in
+    nfqws-keenetic) tx_other=nfqws2-keenetic; old_ver=2; current=1 ;;
+    nfqws2-keenetic) tx_other=nfqws-keenetic; old_ver=1; current=2 ;;
+    *) return 1 ;;
+  esac
+  if is_installed "$tx_other"; then
+    confirm_no "Удалить $tx_other и его веб-интерфейс для установки $tx_pkg?" || return 1
+    switching=1
   else
-    error "Не удалось установить nfqws2-keenetic (конфликт или ошибка opkg)."
-    return 1
+    old_ver="$current"
   fi
+  tx_work=$(mktemp -d /tmp/nfqws-install.XXXXXX) || return 1
+  trap 'rm -rf "$tx_work"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [ "$switching" = 1 ]; then
+    if [ -z "$archive" ]; then
+      archive=$(stage_package "$tx_pkg" "$tx_work/new") || return 1
+    fi
+    tx_old_archive=$(stage_package "$tx_other" "$tx_work/old" "$(pkg_version "$tx_other")") || return 1
+    if is_installed nfqws-keenetic-web; then
+      tx_web_archive=$(stage_package nfqws-keenetic-web "$tx_work/web" "$(pkg_version nfqws-keenetic-web)") || return 1
+    fi
+  fi
+  tx_init=$(nfqws_init_path "$old_ver")
+  tx_conf=$(nfqws_conf_path "$old_ver")
+  proc=nfqws
+  [ "$old_ver" != 2 ] || proc=nfqws2
+  if [ -f "$tx_conf" ]; then cp -p "$tx_conf" "$tx_work/conf" || return 1; fi
+  if [ -x "$tx_init" ] && { "$tx_init" running >/dev/null 2>&1 || pidof "$proc" >/dev/null 2>&1; }; then
+    tx_active=1
+  fi
+  trap 'restore_install' EXIT
+  if [ "$switching" = 1 ]; then
+    [ "$tx_active" = 0 ] || "$tx_init" stop || return 1
+    if [ -n "$tx_web_archive" ]; then pkg_remove nfqws-keenetic-web || return 1; fi
+    pkg_remove "$tx_other" || return 1
+    refresh_opkg_cache
+    if is_installed "$tx_other"; then return 1; fi
+  fi
+  if [ -n "${2:-}" ]; then
+    pkg_install_file "$archive" || return 1
+  else
+    pkg_install "${archive:-$tx_pkg}" || return 1
+  fi
+  refresh_opkg_cache
+  is_installed "$tx_pkg" || return 1
+  if [ "$tx_active" = 1 ]; then service_restart "$(nfqws_init_path "$current")" || return 1; fi
+  trap - EXIT HUP INT TERM
+  rm -rf "$tx_work"
+)
+
+install_nfqws() {
+  local pkg="$1"
+  need_arch && install_deps && ensure_openwrt_feed_key "$pkg" &&
+    ensure_opkg_repo "$pkg" "$(nfqws_feed_url "$pkg")" || return 1
+  install_core "$pkg" || { refresh_opkg_cache; error "Не удалось установить $pkg"; return 1; }
+  refresh_opkg_cache
+  info "$pkg установлен."
+  ask_web_install
 }
 
 # Прямая установка .ipk / .apk из GitHub Releases (обход блокировок фидов)
@@ -163,25 +206,15 @@ install_package_direct() {
     return 1
   fi
 
+  local rc=0
   case "$pkg" in
-    nfqws-keenetic)
-      resolve_nfqws_conflict 1 || { rm -f "$dest"; return 1; }
-      ;;
-    nfqws2-keenetic)
-      resolve_nfqws_conflict 2 || { rm -f "$dest"; return 1; }
-      ;;
+    nfqws-keenetic|nfqws2-keenetic) install_core "$pkg" "$dest" || rc=1 ;;
+    *) pkg_install_file "$dest" || rc=1 ;;
   esac
-
-  # Остановка сервиса перед обновлением бинарника
-  case "$pkg" in
-    nfqws2-keenetic) _stop_nfqws_hard 2 ;;
-    nfqws-keenetic)  _stop_nfqws_hard 1 ;;
-  esac
-
-  info "Установка ${fn}..."
-  if ! pkg_install_file "$dest"; then
-    error "Ошибка установки пакета ${fn}."
+  if [ "$rc" != 0 ]; then
+    error "Ошибка установки $fn"
     rm -f "$dest"
+    refresh_opkg_cache
     return 1
   fi
   rm -f "$dest"
@@ -202,7 +235,7 @@ install_package_direct() {
 }
 
 menu_install_ipk_direct() {
-  local choice
+  local choice rc=0
   while true; do
     echo
     printf '%s\n' "${BOLD}── ${LBL_INSTALL_DIRECT:-Прямая установка .ipk / .apk} ──${NC}"
@@ -214,13 +247,13 @@ menu_install_ipk_direct() {
     printf "  %s3)%s  nfqws-keenetic-web (веб-интерфейс)\n" "$GREEN" "$NC"
     printf "  %s0)%s  ${LBL_BACK_ITEM}\n" "$DIM" "$NC"
     ask "${LBL_YOUR_CHOICE} [0]: "
-    read_menu choice
+    read_menu choice || return "$rc"
     case "$choice" in
-      1) install_package_direct "nfqws-keenetic" ;;
-      2) install_package_direct "nfqws2-keenetic" ;;
-      3) install_package_direct "nfqws-keenetic-web" ;;
-      0|"") return 0 ;;
-      *) warn "${LBL_INVALID}" ;;
+      1) install_package_direct "nfqws-keenetic" || rc=1 ;;
+      2) install_package_direct "nfqws2-keenetic" || rc=1 ;;
+      3) install_package_direct "nfqws-keenetic-web" || rc=1 ;;
+      0|"") return "$rc" ;;
+      *) warn "${LBL_INVALID}"; rc=1 ;;
     esac
   done
 }
@@ -237,8 +270,8 @@ menu_install_nfqws() {
   ask "${LBL_YOUR_CHOICE} [0]: "
   read_menu choice
   case "$choice" in
-    1) install_nfqws1 ;;
-    2) install_nfqws2 ;;
+    1) install_nfqws nfqws-keenetic ;;
+    2) install_nfqws nfqws2-keenetic ;;
     3) install_web ;;
     4) menu_install_ipk_direct ;;
     0|"") return ;;
@@ -248,9 +281,9 @@ menu_install_nfqws() {
 
 install_web() {
   info "Установка nfqws-keenetic-web..."
-  install_deps
+  install_deps || return 1
   ensure_openwrt_feed_key "nfqws-keenetic-web" || return 1
-  ensure_opkg_repo "nfqws-keenetic-web" "$(nfqws_feed_url nfqws-keenetic-web)"
+  ensure_opkg_repo "nfqws-keenetic-web" "$(nfqws_feed_url nfqws-keenetic-web)" || return 1
   if pkg_install nfqws-keenetic-web; then
     refresh_opkg_cache
     if is_installed "nfqws-keenetic-web"; then

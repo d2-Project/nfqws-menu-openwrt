@@ -1,8 +1,11 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/blobs.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: strategy
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/blobs.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
 
 # map_file: name|basename
@@ -95,6 +98,15 @@ _fb_tmp_cleanup() {
         "/tmp/nfqws-local-blobs-$$" "/tmp/nfqws-repo-blobs-$$" "/tmp/nfqws-fakeblob-edit-$$.conf" 2>/dev/null || true
 }
 
+unique_repo_blobs() {
+  if [ ! -s "$BLOBS_SHA256SUMS_CACHE" ]; then
+    cat
+    return
+  fi
+  awk 'FILENAME == ARGV[1] { sub(/.*\//, "", $2); digest[$2]=$1; next }
+       !($0 in digest) || !seen[digest[$0]]++' "$BLOBS_SHA256SUMS_CACHE" -
+}
+
 menu_change_fake_blob() {
   need_nfqws_installed || return 0
   pick_nfqws_ver 0 || { warn "Отменено."; return 0; }
@@ -110,19 +122,11 @@ menu_change_fake_blob() {
   map_file="/tmp/nfqws-fakeblob-map-$$"
   list_file="/tmp/nfqws-fakeblob-list-$$"
   cand_file="/tmp/nfqws-blob-cands-$$"
-  _fb_cleanup() {
-    _fb_tmp_cleanup
-    _run_remote_sh_restore_traps
-  }
-  trap '_fb_tmp_cleanup; upd_cleanup 2>/dev/null || true; exit 129' HUP
-  trap '_fb_tmp_cleanup; upd_cleanup 2>/dev/null || true; exit 130' INT
-  trap '_fb_tmp_cleanup; upd_cleanup 2>/dev/null || true; exit 143' TERM
-
   echo
   info "Анализ конфига: $conf"
   if ! parse_fake_blobs "$conf" "$map_file" "$list_file"; then
     warn "В конфиге не найдено использований fake:blob=NAME: (кроме hex)."
-    _fb_cleanup
+    _fb_tmp_cleanup
     return 0
   fi
 
@@ -140,12 +144,12 @@ menu_change_fake_blob() {
   echo
 
   ask "Какой из найденных fake:blob требуется заменить? (номер / Enter = отмена): "
-  read_menu choice || { info "Отменено."; _fb_cleanup; return 0; }
+  read_menu choice || { info "Отменено."; _fb_tmp_cleanup; return 0; }
   case "$choice" in
-    ''|0|q|Q|н|Н) info "Отменено."; _fb_cleanup; return 0 ;;
+    ''|0|q|Q|н|Н) info "Отменено."; _fb_tmp_cleanup; return 0 ;;
     *[!0-9]*)
       warn "Нужен номер."
-      _fb_cleanup
+      _fb_tmp_cleanup
       return 0
       ;;
   esac
@@ -159,7 +163,7 @@ menu_change_fake_blob() {
   done < "$list_file"
   if [ -z "$sel_name" ]; then
     warn "Номер $choice не найден в списке."
-    _fb_cleanup
+    _fb_tmp_cleanup
     return 0
   fi
 
@@ -179,7 +183,8 @@ menu_change_fake_blob() {
     done
   fi | sort -u > "/tmp/nfqws-local-blobs-$$"
 
-  list_repo_blobs > "/tmp/nfqws-repo-blobs-$$"
+  # Keep old raw filenames available to configs. Offer one remote name per digest.
+  list_repo_blobs | unique_repo_blobs > "/tmp/nfqws-repo-blobs-$$"
 
   {
     cat "/tmp/nfqws-local-blobs-$$" 2>/dev/null
@@ -200,23 +205,23 @@ menu_change_fake_blob() {
 
   if [ "$max_cand" -lt 1 ]; then
     warn "Нет доступных .bin файлов."
-    _fb_cleanup
+    _fb_tmp_cleanup
     return 0
   fi
   echo
   ask "${LBL_YOUR_CHOICE} [0]: "
-  read_menu bchoice || { info "Отменено."; _fb_cleanup; return 0; }
+  read_menu bchoice || { info "Отменено."; _fb_tmp_cleanup; return 0; }
   case "$bchoice" in
-    ''|0|q|Q) info "Отменено."; _fb_cleanup; return 0 ;;
+    ''|0|q|Q) info "Отменено."; _fb_tmp_cleanup; return 0 ;;
     *[!0-9]*)
       warn "Неверный номер."
-      _fb_cleanup
+      _fb_tmp_cleanup
       return 0
       ;;
   esac
   if [ "$bchoice" -lt 1 ] || [ "$bchoice" -gt "$max_cand" ]; then
     warn "Неверный номер."
-    _fb_cleanup
+    _fb_tmp_cleanup
     return 0
   fi
 
@@ -236,13 +241,12 @@ menu_change_fake_blob() {
     mkdir -p "$blobs_dir"
     if ! download_file "${RAW_BASE}/strategies/blobs/${new_bin}" "$new_path"; then
       error "Не удалось скачать $new_bin"
-      _fb_cleanup
+      _fb_tmp_cleanup
       return 1
     fi
     info "Скачано."
   fi
 
-  backup_file "$conf"
 
   local tmp="/tmp/nfqws-fakeblob-edit-$$.conf"
   if grep -qE -- "--blob=${sel_name}:" "$conf"; then
@@ -272,11 +276,11 @@ menu_change_fake_blob() {
   if [ ! -s "$tmp" ]; then
     error "Ошибка формирования нового конфига."
     rm -f "$tmp"
-    _fb_cleanup
+    _fb_tmp_cleanup
     return 1
   fi
 
-  mv "$tmp" "$conf"
+  replace_file "$tmp" "$conf" || { _fb_tmp_cleanup; return 1; }
   info "Готово: --blob=${sel_name}:@${new_path}"
   info "  (было: $sel_base → стало: $new_bin)"
 
@@ -286,11 +290,13 @@ menu_change_fake_blob() {
       info "Сервис перезапущен."
     else
       warn "Не удалось перезапустить сервис nfqws${NFQWS_VER}."
+      _fb_tmp_cleanup
+      return 1
     fi
   else
     info "Перезапуск пропущен — примените вручную."
   fi
 
-  _fb_cleanup
+  _fb_tmp_cleanup
   return 0
 }

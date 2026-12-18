@@ -1,15 +1,19 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # modules/strategy.sh — часть nfqws-menu.sh, подключается по требованию.
 # Напрямую не запускать: файл читается через . (source) из nfqws-menu.sh,
 # поэтому пользуется его переменными, цветами и хелперами.
 # Зависимости: нет
+# Bash needs exit when invoked directly, return when sourced.
+# shellcheck disable=SC2317
 [ -n "${NFQWS_MENU_CORE:-}" ] || { echo "modules/strategy.sh: подключается только из nfqws-menu.sh" >&2; return 1 2>/dev/null || exit 1; }
+STRATEGIES_API="https://api.github.com/repos/d2-Project/nfqws-menu-openwrt/contents/strategies"
 
 # Стратегии: подменяем возможные оставшиеся /opt пути под OpenWrt
 strategy_retarget_paths() {
   local f="$1"
   [ -f "$f" ] || return 0
-  _sed_inplace_atomic "s|/opt/etc/nfqws2/|${CONF_BASE_DIR}/nfqws2/|g; s|/opt/etc/nfqws/|${CONF_BASE_DIR}/nfqws/|g; s|/opt/var/log/|/var/log/|g" "$f" || true
+  _sed_inplace_atomic "s|/opt/etc/nfqws2/|${CONF_BASE_DIR}/nfqws2/|g; s|/opt/etc/nfqws/|${CONF_BASE_DIR}/nfqws/|g; s|/opt/var/log/|/var/log/|g" "$f"
 }
 
 # 1 проход awk по конфигу вместо цепочки grep|tr|tr|sed|sort
@@ -152,61 +156,37 @@ _ensure_alt_list_link() {
   return 1
 }
 
-# $1=label $2=conf $3=extractor_func $4=repo_subdir $5=ask_msg
-check_conf_files() {
-  local label="$1" conf="$2" extractor="$3" repo_sub="$4" ask_msg="$5"
-  local paths path name missing=0 missing_list=""
-
-  if [ ! -f "$conf" ]; then
-    warn "Конфиг $conf не найден — проверка $label пропущена."
+fetch_strategy_list() {
+  local path="$1" name="${1##*/}" alt stage="$1.new.$$"
+  mkdir -p "${path%/*}" || return 1
+  if ! download_file "$RAW_BASE/strategies/lists/$name" "$stage"; then
+    alt=$(_list_alt_name "$name")
+    if [ -z "$alt" ] || ! download_file "$RAW_BASE/strategies/lists/$alt" "$stage"; then
+      rm -f "$stage"
+      return 1
+    fi
+  fi
+  if [ ! -s "$stage" ] || ! backup_file "$path" || ! mv -f "$stage" "$path"; then
+    rm -f "$stage"
     return 1
   fi
+  info "Обновлён $path"
+}
 
-  paths=$($extractor "$conf")
-  if [ -z "$paths" ]; then
-    info "В конфиге нет ссылок на $label — проверка не требуется."
-    return 0
-  fi
-
-  info "$label, указанные в конфиге:"
+check_lists() {
+  local paths path missing=""
+  paths=$(extract_list_paths "$1") || return 1
   for path in $paths; do
-    if [ -f "$path" ]; then
-      info "  OK  $path"
-    elif _ensure_alt_list_link "$path"; then
-      info "  OK  $path (связан с парным списком)"
-    else
-      warn "  нет $path"
-      missing=1
-      missing_list="$missing_list $path"
-    fi
+    [ -f "$path" ] && continue
+    _ensure_alt_list_link "$path" && continue
+    case "${path##*/}" in auto.list|exclude-extra.list|ipset_exclude-extra.list) continue ;; esac
+    warn "Нет $path"
+    missing="$missing $path"
   done
-
-  [ "$missing" -eq 0 ] && { info "Все используемые $label на месте."; return 0; }
-
-  warn "Часть $label отсутствует."
-  confirm_yes "$ask_msg" || return 0
-
-  for path in $missing_list; do
-    name="${path##*/}"
-    mkdir -p "${path%/*}"
-    # auto.list заполняется демоном — пустой допустим только для него
-    if [ "$repo_sub" = "lists" ] && [ "$name" = "auto.list" ]; then
-      touch "$path"
-      info "  создан пустой $path (заполняется демоном)"
-      continue
-    fi
-    info "Скачивание $name → $path"
-    if download_file "${RAW_BASE}/strategies/${repo_sub}/${name}" "$path"; then
-      info "  готово"
-    else
-      alt_name=$(_list_alt_name "$name")
-      if [ -n "$alt_name" ] && download_file "${RAW_BASE}/strategies/${repo_sub}/${alt_name}" "$path"; then
-        info "  готово (fallback $alt_name)"
-      else
-        rm -f "$path"
-        warn "  нет в репозитории / ошибка загрузки — файл не создан ($name)"
-      fi
-    fi
+  [ -n "$missing" ] || return 0
+  confirm_yes "Скачать отсутствующие списки?" || return 0
+  for path in $missing; do
+    fetch_strategy_list "$path" || warn "Не удалось загрузить $path"
   done
 }
 
@@ -388,43 +368,113 @@ EOF
   [ "$missing" -eq 0 ] && { info "Все используемые blobs на месте и актуальны."; return 0; }
 
   warn "Часть blobs отсутствует или не совпадает с репозиторием."
-  confirm_yes "Скачать отсутствующие/устаревшие blobs из strategies/blobs/?" || return 0
+  confirm_yes "Скачать отсутствующие/устаревшие blobs из strategies/blobs/?" || return 1
 
   for path in $missing_list; do
     name="${path##*/}"
     mkdir -p "${path%/*}"
     info "Скачивание $name → $path"
-    if ! download_file "${RAW_BASE}/strategies/blobs/${name}" "$path"; then
-      rm -f "$path"
-      warn "  нет в репозитории / ошибка загрузки — файл не создан ($name)"
-      continue
+    local stage="$path.new.$$"
+    if ! download_file "${RAW_BASE}/strategies/blobs/${name}" "$stage" ||
+       ! [ -s "$stage" ] || ! _blob_verify_sha256 "$sums_ok" "$name" "$stage" post ||
+       ! mv -f "$stage" "$path"; then
+      rm -f "$stage"
+      error "Не удалось обновить $name"
+      return 1
     fi
-    _blob_verify_sha256 "$sums_ok" "$name" "$path" "post" || rm -f "$path"
   done
 }
 
-check_lists() { check_conf_files "lists" "$2" extract_list_paths "lists" "Скачать отсутствующие lists из strategies/lists/?"; }
 
-# Создать отсутствующие list-файлы из conf (пустые), чтобы демон не падал на hostlist/ipset.
-ensure_conf_list_files() {
-  local conf="$1" paths path
-  [ -n "$conf" ] && [ -f "$conf" ] || return 0
-  paths=$(extract_list_paths "$conf")
-  [ -n "$paths" ] || return 0
+verify_strategy_files() {
+  local conf="$1" path paths
+  paths=$(extract_list_paths "$conf") || return 1
   for path in $paths; do
     [ -f "$path" ] && continue
-    mkdir -p "${path%/*}"
-    if ! _ensure_alt_list_link "$path" && [ ! -f "$path" ]; then
-      touch "$path"
-      warn "Создан пустой list (отсутствовал): $path"
-    fi
+    case "${path##*/}" in
+      auto.list|exclude-extra.list|ipset_exclude-extra.list|user-extra.list)
+        mkdir -p "${path%/*}" && touch "$path" || return 1 ;;
+      *) error "Нет обязательного списка $path"; return 1 ;;
+    esac
+  done
+  paths=$(extract_lua_paths "$conf") || return 1
+  for path in $paths; do
+    lua_file_present "$path" || { error "Нет $path"; return 1; }
+  done
+  paths=$(extract_blob_paths "$conf") || return 1
+  for path in $paths; do
+    [ -s "$path" ] || { error "Нет данных $path"; return 1; }
   done
 }
 
+strategy_valid() {
+  local key
+  sh -n "$1" || return 1
+  for key in ISP_INTERFACE NFQWS_ARGS TCP_PORTS UDP_PORTS; do
+    grep -qE "^${key}=.+" "$1" || return 1
+  done
+}
+
+strategy_running() {
+  "$1" running >/dev/null 2>&1 || pidof "$2" >/dev/null 2>&1
+}
+
+strategy_restart() {
+  local n=0
+  service_restart "$1" || return 1
+  while [ "$n" -lt 5 ]; do
+    sleep 1
+    strategy_running "$1" "$2" && return 0
+    n=$((n + 1))
+  done
+  return 1
+}
+
+strategy_rollback() {
+  [ -n "${STRATEGY_BACKUP:-}" ] || return 0
+  local bak="$STRATEGY_BACKUP"
+  STRATEGY_BACKUP=""
+  if ! cp -p "$bak" "$STRATEGY_TARGET.rollback.$$" ||
+     ! mv -f "$STRATEGY_TARGET.rollback.$$" "$STRATEGY_TARGET"; then
+    error "Не удалось вернуть $STRATEGY_TARGET из $bak"
+    return 1
+  fi
+  warn "Восстановлен предыдущий конфиг"
+  if [ "$STRATEGY_ACTIVE" = 1 ]; then
+    strategy_restart "$STRATEGY_INIT" "$STRATEGY_PROC" || { error "Не удалось вернуть службу в работу"; return 1; }
+  fi
+}
+
+commit_strategy() {
+  local ver="$1" stage="$2"
+  STRATEGY_TARGET=$(nfqws_conf_path "$ver")
+  STRATEGY_INIT=$(nfqws_init_path "$ver")
+  STRATEGY_PROC=nfqws
+  [ "$ver" != 2 ] || STRATEGY_PROC=nfqws2
+  [ -x "$STRATEGY_INIT" ] && strategy_valid "$stage" && verify_strategy_files "$stage" || return 1
+  STRATEGY_ACTIVE=0
+  strategy_running "$STRATEGY_INIT" "$STRATEGY_PROC" && STRATEGY_ACTIVE=1
+  [ -f "$STRATEGY_TARGET" ] && backup_file "$STRATEGY_TARGET" || return 1
+  STRATEGY_BACKUP="$LAST_BACKUP"
+  if ! mv -f "$stage" "$STRATEGY_TARGET"; then
+    STRATEGY_BACKUP=""
+    return 1
+  fi
+  if [ "$STRATEGY_ACTIVE" = 1 ]; then
+    if ! strategy_restart "$STRATEGY_INIT" "$STRATEGY_PROC"; then
+      strategy_rollback
+      return 1
+    fi
+  else
+    info "Служба была остановлена и оставлена выключенной."
+  fi
+  STRATEGY_BACKUP=""
+  info "Конфиг обновлён."
+}
 # Обновить .list, на которые ссылается конфиг (или базовый набор OpenWrt).
 # auto.list (демон) и пользовательский rkn.list (п. 4) не перезаписываются.
 update_lists() {
-  local ver="$1" conf="${2:-}" dest_dir paths path name alt_name tmp_dl count=0
+  local ver="$1" conf="${2:-}" dest_dir paths path name count=0
   [ -n "$conf" ] || conf=$(nfqws_conf_path "$ver")
   dest_dir=$(nfqws_lists_dir "$ver")
   paths=""
@@ -454,27 +504,8 @@ update_lists() {
         fi
         ;;
     esac
-    info "Обновление $name ..."
-    tmp_dl="/tmp/nfqws-list-${name}.$$"
-    if download_file "${RAW_BASE}/strategies/lists/${name}" "$tmp_dl"; then
-      mv -f "$tmp_dl" "$path"
-      info "  → $path"
-      count=$((count + 1))
-    else
-      alt_name=$(_list_alt_name "$name")
-      if [ -n "$alt_name" ] && download_file "${RAW_BASE}/strategies/lists/${alt_name}" "$tmp_dl"; then
-        mv -f "$tmp_dl" "$path"
-        info "  → $path (fallback $alt_name)"
-        count=$((count + 1))
-      else
-        rm -f "$tmp_dl"
-        warn "  не удалось скачать $name"
-        if [ ! -f "$path" ]; then
-          touch "$path"
-          warn "  создан пустой $path (иначе демон не стартует)"
-        fi
-      fi
-    fi
+    fetch_strategy_list "$path" || { error "Не удалось загрузить $path"; return 1; }
+    count=$((count + 1))
   done
   info "Списки обновлены ($count, auto.list не изменялся)."
 }
@@ -529,14 +560,10 @@ detect_isp_interface() {
       iface=$(printf '%s' "$wan_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
       [ -z "$iface" ] && iface=$(printf '%s' "$wan_json" | jsonfilter -e '@.device' 2>/dev/null || true)
     fi
-    if [ -z "$iface" ]; then
-      wan_json=$(ubus call network.interface.wan6 status 2>/dev/null || true)
-      up=$(printf '%s' "$wan_json" | jsonfilter -e '@.up' 2>/dev/null || true)
-      [ "$up" = "true" ] && iface=$(printf '%s' "$wan_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
-    fi
+    [ "$up" != false ] || return 0
   fi
   if [ -z "$iface" ] && command -v uci >/dev/null 2>&1; then
-    iface=$(uci -q get network.wan.device || uci -q get network.wan.ifname || uci -q get network.wan6.device || uci -q get network.wan6.ifname || true)
+    iface=$(uci -q get network.wan.device || uci -q get network.wan.ifname || true)
   fi
   # 2) ip route (с фильтрацией туннельных интерфейсов VPN/контейнеров/мостов)
   if [ -z "$iface" ] && command -v ip >/dev/null 2>&1; then
@@ -599,9 +626,12 @@ set_isp_interface_line() {
 fix_isp_interface() {
   local conf="$1" preferred="${2:-}" detected current ipv6_val current_ipv6 chosen iface_for_v6 conf_isp ans
   detected=$(detect_isp_interface)
+  local previous_v6="${3:-}" wan6=""
   if [ -z "$detected" ]; then
-    warn "Не удалось определить интерфейс провайдера (route/ip route)."
-    return 1
+    [ "$#" -gt 1 ] || preferred=$(_conf_get_kv "$conf" ISP_INTERFACE)
+    [ -n "$preferred" ] || { error "WAN неизвестен, применение отменено"; return 1; }
+    warn "WAN недоступен, сохраняем $preferred"
+    detected="$preferred"
   fi
 
   if [ -n "$preferred" ]; then
@@ -643,7 +673,7 @@ fix_isp_interface() {
   if [ -n "$chosen" ]; then
     conf_isp=$(_conf_get_kv "$conf" "ISP_INTERFACE")
     if [ "$conf_isp" != "$chosen" ]; then
-      set_isp_interface_line "$conf" "$chosen"
+      set_isp_interface_line "$conf" "$chosen" || return 1
       info "ISP_INTERFACE=\"$chosen\" записан в $conf"
     fi
   fi
@@ -652,28 +682,43 @@ fix_isp_interface() {
   [ -z "$iface_for_v6" ] && iface_for_v6=$(_conf_get_kv "$conf" "ISP_INTERFACE")
   [ -z "$iface_for_v6" ] && iface_for_v6="$detected"
 
-  echo
-  info "=== Проверка IPv6 на $iface_for_v6 ==="
-  if iface_has_global_ipv6 "$iface_for_v6"; then
-    ipv6_val=1
-    info "Найден глобальный IPv6 (scope global) на $iface_for_v6 → IPV6_ENABLED=1"
-  else
-    ipv6_val=0
-    info "Глобальный IPv6 на $iface_for_v6 не найден → IPV6_ENABLED=0"
+  if command -v ubus >/dev/null 2>&1; then
+    wan6=$(ubus call network.interface.wan6 status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
   fi
-
+  if iface_has_global_ipv6 "$iface_for_v6 $wan6"; then
+    ipv6_val=1
+    case " $iface_for_v6 " in
+      *" $wan6 "*) ;;
+      *) if [ -n "$wan6" ] && iface_has_global_ipv6 "$wan6"; then
+           set_isp_interface_line "$conf" "$iface_for_v6 $wan6" || return 1
+         fi ;;
+    esac
+  else
+    ipv6_val="${previous_v6:-$(_conf_get_kv "$conf" IPV6_ENABLED)}"
+    [ -n "$ipv6_val" ] || return 0
+    warn "IPv6 не подтверждён, сохраняем IPV6_ENABLED=$ipv6_val"
+  fi
   current_ipv6=$(_conf_get_kv "$conf" "IPV6_ENABLED")
   if [ "$current_ipv6" = "$ipv6_val" ]; then
     info "IPV6_ENABLED уже = $ipv6_val — без изменений."
   else
-    _conf_set_kv "$conf" "IPV6_ENABLED" "$ipv6_val" "after:ISP_INTERFACE" ""
+    _conf_set_kv "$conf" "IPV6_ENABLED" "$ipv6_val" "after:ISP_INTERFACE" "" || return 1
     info "IPV6_ENABLED=$ipv6_val записан в $conf"
   fi
 }
 
 apply_strategy() {
-  local ver="$1" conf_name="$2" conf_path conf_dest tmp had_rkn=0 rkn_path
-  local init_script stopped_svc=0 cache_file saved_isp=""
+  local rc=0
+  STRATEGY_STAGE="$(nfqws_conf_path "$1").new.$$"
+  prepare_strategy "$1" "$2" "$STRATEGY_STAGE" || rc=1
+  rm -f "$STRATEGY_STAGE" "$STRATEGY_STAGE.tmp.$$" "/tmp/nfqws-strategy-$$.conf"
+  STRATEGY_STAGE=""
+  return "$rc"
+}
+
+prepare_strategy() {
+  local ver="$1" conf_name="$2" stage="$3" conf_path conf_dest tmp had_rkn=0 rkn_path
+  local cache_file saved_isp saved_v6
 
   conf_dest=$(nfqws_conf_path "$ver")
 
@@ -704,121 +749,39 @@ apply_strategy() {
   info "Скачивание стратегии: $conf_name"
   info "URL: $conf_path"
   tmp="/tmp/nfqws-strategy-$$.conf"
-  init_script=$(nfqws_init_path "$ver")
-
+  saved_v6=$(_conf_get_kv "$conf_dest" IPV6_ENABLED)
+  rm -f "$tmp"
   if ! download_file "$conf_path" "$tmp"; then
-    # default: запасной branch main
-    if [ "$conf_name" = "default" ]; then
-      case "$conf_path" in
-        */master/*)
-          conf_path="${conf_path%%/master/*}/main/${conf_path#*/master/}"
-          info "Пробуем branch main: $conf_path"
-          download_file "$conf_path" "$tmp" || true
-          ;;
-      esac
+    rm -f "$tmp"
+    if [ "$conf_name" = default ]; then
+      download_file "${conf_path%%/master/*}/main/${conf_path#*/master/}" "$tmp" || rm -f "$tmp"
     fi
   fi
-
-  # Сеть/DPI мешают — остановить nfqws и повторить (сервис может ломать загрузку)
-  if [ ! -s "$tmp" ] && [ -x "$init_script" ]; then
-    warn "Скачивание не удалось — останавливаем ${init_script##*/} и пробуем снова..."
-    "$init_script" stop 2>/dev/null || true
-    stopped_svc=1
-    sleep 1
-    download_file "$conf_path" "$tmp" || true
-  fi
-
   if [ ! -s "$tmp" ]; then
-    # offline: локальный кэш
     cache_file=$(cache_strategy_path "$ver" "$conf_name")
-    if [ -f "$cache_file" ] && [ -s "$cache_file" ]; then
-      warn "Сеть недоступна — берём из кэша: $cache_file"
-      cp "$cache_file" "$tmp"
-    else
-      error "Не удалось скачать $conf_path (и нет кэша offline)"
-      if [ "$stopped_svc" -eq 1 ]; then
-        service_restart "$init_script" || warn "Не удалось запустить $init_script."
-      fi
-      rm -f "$tmp"
+    if [ ! -s "$cache_file" ] || ! cp "$cache_file" "$tmp"; then
+      error "Нет стратегии в сети и кэше"
       return 1
     fi
-  else
-    save_strategy_cache "$ver" "$conf_name" "$tmp" 2>/dev/null || true
+    warn "Используем кэш $cache_file"
   fi
-
-  # CRLF → LF: иначе source конфига даёт «: not found» и ломает порты в iptables
-  if tr -d '\r' < "$tmp" > "${tmp}.lf" 2>/dev/null; then
-    mv "${tmp}.lf" "$tmp"
-  else
-    rm -f "${tmp}.lf"
-  fi
-
-  # Стратегии в репозитории написаны под Entware (/opt/etc/nfqws*) —
-  # на OpenWrt пакет живёт в /etc/nfqws*, подменяем префикс путей.
-  strategy_retarget_paths "$tmp"
-
-  if grep -qE '^(ISP_INTERFACE|NFQWS_ARGS|NFQWS_BASE_ARGS)=' "$tmp" 2>/dev/null; then
-    backup_file "$conf_dest"
-    cp "$tmp" "$conf_dest"
-    info "Конфиг полностью заменён стратегией $conf_name"
-  else
-    warn "Файл стратегии не выглядит как полный конфиг — попробуйте вручную."
-    cat "$tmp"
-    rm -f "$tmp"
-    if [ "$stopped_svc" -eq 1 ]; then
-      service_restart "$init_script" || warn "Не удалось запустить $init_script."
-    fi
+  if ! tr -d '\r' < "$tmp" > "$stage" || ! strategy_retarget_paths "$stage" || ! strategy_valid "$stage"; then
+    error "Неполная или некорректная стратегия"
     return 1
   fi
-  rm -f "$tmp"
-
-  echo
-  info "=== Проверка ISP_INTERFACE / IPV6_ENABLED ==="
-  # $saved_isp — значение из конфига до смены стратегии
-  fix_isp_interface "$conf_dest" "$saved_isp"
-
-  echo
-  info "=== Проверка blobs ==="
-  check_blobs "$ver" "$conf_dest"
-
-  echo
-  info "=== Проверка lua ==="
-  check_lua "$ver" "$conf_dest"
-
-  echo
-  info "=== Проверка lists ==="
-  check_lists "$ver" "$conf_dest"
-
-  echo
+  fix_isp_interface "$stage" "$saved_isp" "$saved_v6" || return 1
+  check_blobs "$ver" "$stage" && check_lua "$ver" "$stage" && check_lists "$stage" || return 1
   if confirm_no "Принудительно обновить все lists (user/exclude/ipset) из репозитория?"; then
-    update_lists "$ver" "$conf_dest"
-  else
-    info "Принудительное обновление lists пропущено."
+    update_lists "$ver" "$stage" || return 1
   fi
-  ensure_conf_list_files "$conf_dest"
-
-  # Восстановить привязку rkn.list в MODE_LIST, если она была до смены стратегии
-  if [ "$had_rkn" -eq 1 ]; then
-    echo
-    info "=== Восстановление rkn.list (MODE_LIST + CUSTOM exclude) ==="
-    # skip_backup=1 — бэкап уже сделан перед заменой конфига стратегией
-    if inject_rkn_into_mode_list "$ver" "$conf_dest" 1; then
-      rkn_path=$(rkn_list_path "$ver" 2>/dev/null || true)
-      if [ -n "$rkn_path" ] && [ ! -f "$rkn_path" ]; then
-        warn "Файл $rkn_path отсутствует — скачайте через пункт меню «rkn.list»."
-      fi
-    fi
+  if [ "$had_rkn" = 1 ]; then
+    rkn_path=$(rkn_list_path "$ver") || return 1
+    [ -s "$rkn_path" ] || { error "Сначала загрузите rkn.list"; return 1; }
+    inject_rkn_into_mode_list "$ver" "$stage" 1 || return 1
   fi
-
-  # ts-фулинг: нужен TCP timestamp на Windows
-  warn_ts_fooling "$conf_dest"
-
-  echo
-  if service_restart "$(nfqws_init_path "$ver")"; then
-    info "Сервис перезапущен."
-  else
-    warn "Не удалось перезапустить сервис ($(nfqws_init_path "$ver"))."
-  fi
+  warn_ts_fooling "$stage"
+  commit_strategy "$ver" "$stage" || return 1
+  save_strategy_cache "$ver" "$conf_name" "$tmp" || warn "Кэш не обновлён"
 }
 
 # Предупреждение, если в конфиге --dpi-desync-fooling=ts или tcp_ts
@@ -938,27 +901,18 @@ restore_conf_from_backup() {
     return 0
   fi
 
-  if ! cp -a "$selected" "$conf_dest"; then
-    error "Не удалось скопировать $selected → $conf_dest"
-    return 1
-  fi
-  info "Конфиг восстановлен из ${selected##*/}"
-
-  echo
-  info "=== Проверка ISP_INTERFACE / IPV6_ENABLED ==="
-  fix_isp_interface "$conf_dest"
-
-  echo
-  if service_restart "$(nfqws_init_path "$ver")"; then
-    info "Сервис перезапущен."
-  else
-    warn "Не удалось перезапустить сервис ($(nfqws_init_path "$ver"))."
-  fi
+  local rc=0
+  STRATEGY_STAGE="$conf_dest.new.$$"
+  cp -p "$selected" "$STRATEGY_STAGE" && fix_isp_interface "$STRATEGY_STAGE" &&
+    commit_strategy "$ver" "$STRATEGY_STAGE" || rc=1
+  rm -f "$STRATEGY_STAGE"
+  STRATEGY_STAGE=""
+  return "$rc"
 }
 
 menu_strategy() {
   need_nfqws_installed || return
-  pick_nfqws_ver 0 || return
+  pick_nfqws_ver 0 || return 0
 
   local conf_dest current_id cur_norm dir list norm_list i files f norm num idx selected
   local cache_file has_cache
