@@ -88,6 +88,57 @@ for i in 1 2 3 4 5 6; do backup_file "$hosts"; done
 set -- "$hosts".bak.*
 [ "$#" = 5 ]
 
+echo 'Hosts HTTPS selection, dual stack and confirmed cleanup'
+(
+  curl() {
+    case "$*" in
+      --version) echo curl ;;
+      *192.0.2.2*|*down.example*) return 1 ;;
+      *) printf 200 ;;
+    esac
+  }
+  printf '192.0.2.1\ta.example\n192.0.2.9\tdown.example\n' > "$sandbox/base"
+  host_entries_apply "$sandbox/base"
+  printf '192.0.2.2\ta.example\n192.0.2.3\ta.example\n2001:db8::1\ta.example\n' > "$sandbox/hosts-in"
+  hosts_checked_apply update "$sandbox/hosts-in"
+  grep -q '^192.0.2.3 a.example' "$hosts"
+  grep -q '^2001:db8::1 a.example' "$hosts"
+  reject grep -q '^192.0.2.1 a.example' "$hosts"
+  hosts_checked_apply cleanup
+  grep -q down.example "$hosts"
+  confirm_no() { return 0; }
+  hosts_checked_apply cleanup
+  reject grep -q down.example "$hosts"
+  grep -q '^after$' "$hosts"
+)
+
+echo 'Package version picker, cancellation, offline fallback and downgrade'
+(
+  fetch_url() {
+    echo '[{"tag_name":"v1.5.4"},{"tag_name":"v1.10.1"},{"tag_name":"v1.5.4"},{"tag_name":"rc"}]'
+  }
+  pick_package_version nfqws/nfqws2-keenetic <<EOF >/dev/null
+1
+EOF
+  [ "$PICKED_VERSION" = 1.10.1 ]
+  pick_package_version nfqws/nfqws2-keenetic <<EOF >/dev/null
+3
+v1.2.3
+EOF
+  [ "$PICKED_VERSION" = 1.2.3 ]
+  pick_package_version nfqws/nfqws2-keenetic <<EOF >/dev/null
+0
+EOF
+  [ -z "$PICKED_VERSION" ]
+  fetch_url() { return 1; }
+  fetch_pkg_version_file() { return 1; }
+  [ "$(package_versions nfqws/nfqws2-keenetic | head -n 1)" = 1.6.1 ]
+  pkg_backend() { echo opkg; }
+  pkg_install_file() { echo "$*"; }
+  [ "$(install_selected_file local.ipk downgrade)" = '--force-downgrade local.ipk' ]
+  [ "$(install_selected_file local.ipk install)" = local.ipk ]
+)
+
 echo 'IPSet version isolation, both restart attempts, CLI status'
 need_nfqws_installed() { return 0; }
 pick_nfqws_ver() { NFQWS_VER=both; }

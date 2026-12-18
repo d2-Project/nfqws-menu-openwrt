@@ -987,7 +987,7 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="1fe191b5b191c0e1"
+MODULES_BUILD="a6a9b4cf3383799f"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
@@ -995,8 +995,8 @@ awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
 blobs 90ce607af4d7d94cf5b6a83889e912c1805d2adceaf9f06b61a802fc5c3d1ad5
 dns edb48d71369cedd094af1320246dba2001a06c17a305dad57fe73844f5e58e98
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
-hosts 634bf3b58ad70fc9f206f9b491f76d8f34bf9cede499ac9e41eea8f01bcfeb88
-install aa9a397fd49e88fef7b9710d4b27943141c044ee6207e0f27ca5a042ad90892a
+hosts 03bdd76b21de0e9bafcb6a4bf57f0ca632fb075da3dd903f72d064c37362fd71
+install bb91180a35bac656c832281cf2cfc417d6ef661065a689023f126c073b0c156c
 lists f398cb323bc68f7152fc3b17a7c886f78d9da60698361abceaac92a8aaa7eca7
 magitrickle ee7f35e227819b4632c97d90b06d7b1dfd8947cb83a18a78ad18bd16fd5464fb
 service 7b1b63cb2520ce48819e1a593125d362e9bbd31e905a2b113814e39fdff75ce4

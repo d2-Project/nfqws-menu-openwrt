@@ -113,12 +113,16 @@ install_core() (
     if is_installed "$tx_other"; then return 1; fi
   fi
   if [ -n "${2:-}" ]; then
-    pkg_install_file "$archive" || return 1
+    install_selected_file "$archive" "${3:-}" || return 1
   else
     pkg_install "${archive:-$tx_pkg}" || return 1
   fi
   refresh_opkg_cache
   is_installed "$tx_pkg" || return 1
+  if [ -n "${4:-}" ] && [ "$(ver_norm "$(pkg_version "$tx_pkg")")" != "$4" ]; then
+    error "Установленная версия $tx_pkg отличается от выбранной."
+    return 1
+  fi
   if [ "$tx_active" = 1 ]; then service_restart "$(nfqws_init_path "$current")" || return 1; fi
   trap - EXIT HUP INT TERM
   rm -rf "$tx_work"
@@ -134,6 +138,74 @@ install_nfqws() {
   ask_web_install
 }
 
+# Список запрашивается один раз после выбора конкретного пакета.
+package_versions() {
+  local repo="$1" versions latest
+  versions=$(fetch_url "https://api.github.com/repos/$repo/releases?per_page=15" 2>/dev/null |
+    awk -F '"' '{
+      for (i=2; i+2<=NF; i+=2) {
+        if ($i!="tag_name") continue
+        v=$(i+2); sub(/^v/,"",v)
+        if (v ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[v]++) print v
+      }
+    }' | sort -t . -k1,1nr -k2,2nr -k3,3nr | head -n 5)
+  if [ -n "$versions" ]; then
+    printf '%s\n' "$versions"
+    return 0
+  fi
+  latest=$(fetch_pkg_version_file "$repo" 2>/dev/null || true)
+  if printf '%s\n' "${latest#v}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    printf '%s\n' "${latest#v}"
+    return 0
+  fi
+  warn "Сеть недоступна, показан встроенный список версий." >&2
+  case "$repo" in
+    nfqws/nfqws-keenetic) printf '%s\n' 2.11.4 2.11.3 2.11.2 2.11.1 2.10.9 ;;
+    nfqws/nfqws2-keenetic) printf '%s\n' 1.6.1 1.5.4 1.5.3 1.5.2 1.5.1 ;;
+    nfqws/nfqws-keenetic-web) printf '%s\n' 3.1.4 3.1.3 3.1.2 3.1.1 3.0.24 ;;
+    *) return 1 ;;
+  esac
+}
+
+pick_package_version() {
+  local repo="$1" versions v n=0 choice
+  PICKED_VERSION=""
+  versions=$(package_versions "$repo") || return 1
+  for v in $versions; do
+    n=$((n + 1))
+    printf '  %s) %s\n' "$n" "$v"
+  done
+  echo "  $((n+1))) Ввести версию вручную"
+  echo "  0) Отмена"
+  ask "$LBL_YOUR_CHOICE [1]: "
+  read_menu choice || return 0
+  choice=${choice:-1}
+  if [ "$choice" = 0 ]; then return 0; fi
+  if [ "$choice" = "$((n+1))" ]; then
+    ask "Версия (например 1.5.4): "
+    read_menu v || return 0
+    v=${v#v}
+    printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { error "Неверная версия"; return 1; }
+    PICKED_VERSION="$v"
+    return 0
+  fi
+  n=0
+  for v in $versions; do
+    n=$((n+1))
+    if [ "$choice" = "$n" ]; then PICKED_VERSION="$v"; return 0; fi
+  done
+  error "$LBL_INVALID"
+  return 1
+}
+
+install_selected_file() {
+  if [ "${2:-}" = downgrade ] && [ "$(pkg_backend)" = opkg ]; then
+    pkg_install_file --force-downgrade "$1"
+  else
+    pkg_install_file "$1"
+  fi
+}
+
 # Прямая установка .ipk / .apk из GitHub Releases (обход блокировок фидов)
 install_package_direct() {
   local pkg="$1" ver repo fn ext backend dest dl_ok=0 cand u url1 url2 url3 url4
@@ -143,33 +215,18 @@ install_package_direct() {
   [ "$backend" = "apk" ] && ext="apk"
 
   case "$pkg" in
-    nfqws-keenetic)
-      repo="nfqws/nfqws-keenetic"
-      ;;
-    nfqws2-keenetic)
-      repo="nfqws/nfqws2-keenetic"
-      ;;
-    nfqws-keenetic-web)
-      repo="nfqws/nfqws-keenetic-web"
-      ;;
-    *)
-      error "Неизвестный пакет: $pkg"
-      return 1
-      ;;
+    nfqws-keenetic|nfqws2-keenetic|nfqws-keenetic-web) repo="nfqws/$pkg" ;;
+    *) error "Неизвестный пакет $pkg"; return 1 ;;
   esac
-
-  echo
-  info "Запрос актуальной версии ${pkg} через зеркала..."
-  ver=$(fetch_pkg_version_file "$repo" 2>/dev/null || true)
-  if [ -z "$ver" ]; then
-    case "$pkg" in
-      nfqws-keenetic)     ver="2.11.4" ;;
-      nfqws2-keenetic)    ver="1.3.1" ;;
-      nfqws-keenetic-web) ver="3.0.24" ;;
-    esac
-    warn "Не удалось получить версию из сети, используется базовая: ${ver}"
-  else
-    info "Актуальная версия: ${ver}"
+  local installed action=install
+  info "Загрузка списка релизов $pkg..."
+  pick_package_version "$repo" || return 1
+  ver="$PICKED_VERSION"
+  [ -n "$ver" ] || return 0
+  installed=$(pkg_version "$pkg" || true)
+  if [ -n "$installed" ] && ver_gt "$installed" "$ver"; then
+    confirm_no "Понизить $pkg с $installed до $ver?" || return 0
+    action=downgrade
   fi
 
   local min_sz=100000 fn_alt fn_list
@@ -208,8 +265,8 @@ install_package_direct() {
 
   local rc=0
   case "$pkg" in
-    nfqws-keenetic|nfqws2-keenetic) install_core "$pkg" "$dest" || rc=1 ;;
-    *) pkg_install_file "$dest" || rc=1 ;;
+    nfqws-keenetic|nfqws2-keenetic) install_core "$pkg" "$dest" "$action" "$ver" || rc=1 ;;
+    *) install_selected_file "$dest" "$action" || rc=1 ;;
   esac
   if [ "$rc" != 0 ]; then
     error "Ошибка установки $fn"
@@ -220,7 +277,12 @@ install_package_direct() {
   rm -f "$dest"
   refresh_opkg_cache
 
-  info "Пакет ${pkg} успешно установлен!"
+  installed=$(pkg_version "$pkg" || true)
+  if [ "$(ver_norm "$installed")" != "$ver" ]; then
+    error "Ожидалась версия $ver, установлена ${installed:-неизвестная версия}."
+    return 1
+  fi
+  info "Установлен $pkg $installed."
   case "$pkg" in
     nfqws-keenetic|nfqws2-keenetic)
       ask_web_install

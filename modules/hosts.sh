@@ -28,7 +28,7 @@ hosts_existing_pairs() {
 
 # Текущие статические записи — форматированные строки на stdout
 host_entries_view() {
-  [ -r /etc/hosts ] || return 0
+  [ -r "$CONF_BASE_DIR/hosts" ] || return 0
   local ip domain
   while IFS="$(printf '\t')" read -r ip domain || [ -n "$ip" ]; do
     [ -n "$ip" ] && [ -n "$domain" ] || continue
@@ -43,7 +43,7 @@ EOF
 host_entries_apply() (
   hosts="$CONF_BASE_DIR/hosts" tx_stage="$CONF_BASE_DIR/hosts.nfqws.$$"
   tx_pairs="$tx_stage.pairs"
-  trap 'rm -f "$tx_stage" "$tx_pairs"' EXIT
+  trap 'rm -f "$tx_stage" "$tx_pairs" "$tx_pairs.new"' EXIT
   trap 'exit 1' HUP INT TERM
   if [ -f "$hosts" ]; then
     hosts_strip_block "$hosts" > "$tx_stage" || {
@@ -55,10 +55,18 @@ host_entries_apply() (
   fi
   if [ -n "${1:-}" ]; then
     : > "$tx_pairs" || return 1
-    if [ -f "$hosts" ]; then
-      hosts_existing_pairs > "$tx_pairs" || return 1
+    if [ "${2:-merge}" = update ]; then
+      # Replace only the selected domain and address family. Preserve unrelated entries.
+      if [ -f "$hosts" ]; then hosts_existing_pairs > "$tx_pairs" || return 1; fi
+      awk -F '\t' 'FILENAME == ARGV[1] { seen[$2,(index($1,":")>0)]=1; print; next }
+        !(($2,(index($1,":")>0)) in seen)' "$1" "$tx_pairs" > "$tx_pairs.new" &&
+        mv "$tx_pairs.new" "$tx_pairs" || return 1
+    else
+      if [ "${2:-merge}" = merge ] && [ -f "$hosts" ]; then
+        hosts_existing_pairs > "$tx_pairs" || return 1
+      fi
+      cat "$1" >> "$tx_pairs" || return 1
     fi
-    cat "$1" >> "$tx_pairs" || return 1
     printf '%s\n' "$HOSTS_MARK_BEGIN" >> "$tx_stage" &&
       awk -F '\t' 'NF>=2 && $1!="" && $2!="" && !seen[$1,$2]++ {print $1, $2}' "$tx_pairs" >> "$tx_stage" &&
       printf '%s\n' "$HOSTS_MARK_END" >> "$tx_stage" || return 1
@@ -75,6 +83,57 @@ host_entries_apply() (
     return 1
   fi
   info "Обновлён $hosts"
+)
+
+# Проверяем только пары из выбранной секции или управляемого блока /etc/hosts.
+hosts_https_ok() {
+  local ip="$1" domain="$2" code
+  case "$domain" in ''|*[!a-zA-Z0-9._-]*) return 1 ;; esac
+  case "$ip" in *:*) ip="[$ip]" ;; esac
+  code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 \
+    --resolve "$domain:443:$ip" "https://$domain/") || return 1
+  case "$code" in 2??|3??|401|403|404) return 0 ;; *) return 1 ;; esac
+}
+
+hosts_checked_apply() (
+  action="$1"
+  tx_hosts_dir=$(mktemp -d /tmp/nfqws-hosts.XXXXXX) || return 1
+  trap 'rm -rf "$tx_hosts_dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if ! curl --version >/dev/null 2>&1; then
+    error "Для проверки HTTPS требуется curl."
+    return 1
+  fi
+  if [ "$action" = cleanup ]; then
+    hosts_existing_pairs > "$tx_hosts_dir/input" || return 1
+  else
+    cp "$2" "$tx_hosts_dir/input" || return 1
+  fi
+  : > "$tx_hosts_dir/valid" || return 1
+  failed=0
+  info "Проверка HTTPS с именем сервера (SNI)..."
+  while IFS="$(printf '\t')" read -r ip domain; do
+    [ -n "$ip" ] && [ -n "$domain" ] || continue
+    if hosts_https_ok "$ip" "$domain"; then
+      printf '%s\t%s\n' "$ip" "$domain" >> "$tx_hosts_dir/valid" || return 1
+    else
+      warn "Нет ответа HTTPS от $domain ($ip)"
+      failed=$((failed+1))
+    fi
+  done < "$tx_hosts_dir/input"
+  if [ "$action" = cleanup ]; then
+    [ "$failed" -gt 0 ] || { info "Удалять нечего."; return 0; }
+    confirm_no "Удалить недоступные записи ($failed шт.) из блока меню?" || return 0
+    if [ -s "$tx_hosts_dir/valid" ]; then
+      host_entries_apply "$tx_hosts_dir/valid" replace
+    else
+      host_entries_apply
+    fi
+  else
+    [ -s "$tx_hosts_dir/valid" ] || { error "Нет доступных записей, hosts сохранён."; return 1; }
+    awk -F '\t' '!seen[$2,(index($1,":")>0)]++' "$tx_hosts_dir/valid" > "$tx_hosts_dir/selected" || return 1
+    host_entries_apply "$tx_hosts_dir/selected" update
+  fi
 )
 
 menu_update_hosts() {
@@ -116,6 +175,7 @@ menu_update_hosts() {
   done < "$sec_file"
   local all_num=$i
   printf ' %s) Все\n' "$all_num"
+  echo " 77) Проверить HTTPS и очистить недоступные записи меню"
   printf ' %s88) Удалить записи%s\n' "$RED" "$NC"
   printf ' %s99) Просмотреть записи%s\n' "$YELLOW" "$NC"
   printf ' 0) Отмена\n'
@@ -127,6 +187,12 @@ menu_update_hosts() {
     rm -f "$tmp" "$sec_file"
     return 0
   }
+
+  if [ "$raw_choices" = 77 ]; then
+    rm -f "$tmp" "$sec_file"
+    hosts_checked_apply cleanup
+    return $?
+  fi
 
   # 99 — просмотреть текущие записи ip host на роутере
   local want_view=0
@@ -241,7 +307,7 @@ EOF
     return 0
   fi
 
-  host_entries_apply "$pairs_uniq" || { rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"; return 1; }
+  hosts_checked_apply update "$pairs_uniq" || { rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"; return 1; }
 
   rm -f "$tmp" "$sec_file" "$sel_file" "$pairs_uniq"
   info "Готово."
