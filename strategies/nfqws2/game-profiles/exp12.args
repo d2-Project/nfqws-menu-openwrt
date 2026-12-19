@@ -1,0 +1,24 @@
+# Game Filter из general (EXP12).bat -> NFQWS2
+# Не самостоятельный конфиг. Вставлять ПОСЛЕ основных профилей в
+# NFQWS_ARGS_CUSTOM и расширять TCP_PORTS / UDP_PORTS, иначе диапазон
+# 1024-65535 перехватит чужой трафик.
+
+--filter-tcp=1024-65535
+--ipset=/etc/nfqws2/lists/ipset.list
+--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list
+--ipset-exclude=/etc/nfqws2/lists/ipset_exclude-extra.list
+--out-range=-n4
+--payload=tls_client_hello,unknown
+--lua-desync=fake:blob=tls_clienthello_4pda_to:repeats=6:tcp_md5:ip_autottl=-2,3-20:ip_ttl=5:ip6_autottl=-2,3-20:ip6_ttl=5:payload=tls_client_hello,unknown
+--lua-desync=multisplit:pos=2:ip_id=rnd:payload=tls_client_hello,unknown
+--payload=http_req
+--lua-desync=http_hostcase:spell=hOsT
+--lua-desync=multisplit:pos=method+2,midsld:ip_id=rnd
+--new
+--filter-udp=1024-65535
+--ipset=/etc/nfqws2/lists/ipset.list
+--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list
+--ipset-exclude=/etc/nfqws2/lists/ipset_exclude-extra.list
+--out-range=-n3
+--payload=all
+--lua-desync=fake:blob=quic_initial_4pda_to:repeats=10:payload=all

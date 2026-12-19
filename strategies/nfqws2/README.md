@@ -4,7 +4,7 @@
 
 Подготовлены [@Nare51](https://github.com/Nare51) с использованием ИИ.
 
-В каталоге **71** `.conf`: **24** стандартных из Flowseal 2.0.0, **33** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.1.5, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`) и **6** отдельных кастомных конфигов сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa`).
+В каталоге **82** `.conf`: **24** стандартных из Flowseal 2.0.0, **44** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.2.1, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`) и **6** отдельных кастомных конфигов сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa`).
 
 Формат соответствует службе nfqws2: `NFQWS_BASE_ARGS`, `NFQWS_ARGS`, `NFQWS_ARGS_QUIC`, `NFQWS_ARGS_UDP`, `MODE_LIST` / `MODE_ALL` / `MODE_AUTO`, `NFQWS_EXTRA_ARGS`, `NFQWS_ARGS_IPSET`, `NFQWS_ARGS_CUSTOM` и служебные настройки. Отдельный run.sh не нужен.
 
@@ -15,23 +15,25 @@
 - По умолчанию `NFQWS_EXTRA_ARGS="$MODE_AUTO"` (общий профиль работает по `user.list`, `user-extra.list` и автохостлисту `auto.list`) — так во всех Flowseal-пресетах. В android-портах и части legacy-конфигов остаётся `"$MODE_LIST"`.
 - `MODE_AUTO` **не должен** содержать `$MODE_ALL`, если `MODE_LIST` уже несёт `--hostlist-exclude` / `--ipset-exclude`: флаг дублируется, и nfqws2 отказывается запускаться (апстрим, issue #42). В конфигах без exclude в `MODE_LIST` — `$MODE_ALL` в `MODE_AUTO` допустим.
 - В стандартных пресетах **Flowseal 2.0.0** `NFQWS_ARGS_IPSET` теперь **заполнен** (`ipset.list` + `ipset_exclude.list` + `ipset_exclude-extra.list`, а в `exp` и `fake_tls_auto*` ещё `--hostlist-exclude-domains=fonts.googleapis.com`), а в `NFQWS_ARGS_CUSTOM` оставлены приоритетные `Discord_Media`, `Googlevideo` (в части пресетов), `Youtube` / `Google_ALT5` и `IP_TLS_8443` (legacy-DNS-профили на порту `853` сохранены только в kinlay0/кастомных конфигах).
-- Lua: `zapret-lib.lua`, `zapret-antidpi.lua`, а также **8** модулей в `strategies/lua/` (включая `quic-upgrade.lua` для `alt7`, `fake_tls_auto_alt3` и `fake_tls_auto_alt4`; `wssize-compensate.lua` и `wssize-retry.lua`; `zapret-auto.lua`, `flowseal-compat.lua`, `zapret-custom.lua` для сторонних/legacy-конфигов).
+- Lua: `zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua` (синхронизированы с zapret2 v1.0.8 / kinlay0 v1.2.1), а также **6** модулей в `strategies/lua/` (включая `quic-upgrade.lua` для `alt7`, `fake_tls_auto_alt3` и `fake_tls_auto_alt4`; `wssize-compensate.lua` и `wssize-retry.lua`; `fake-switch.lua` для `exp16`; `flowseal-compat.lua`, `zapret-custom.lua` для сторонних/legacy-конфигов).
 - Blobs: **51** `.bin` в `strategies/blobs/` (добавлены `quic_initial_www_google_com_{2,3}.bin` и `tls_clienthello_www_google_com_{2,3}.bin`; `ACTIVE_DISCORD` и `ACTIVE_GAME` ссылаются на реальные файлы `quic_initial_steamcommunity_com.bin` и `quic_initial_4pda_to.bin`).
 - В OpenWrt-порте Flowseal 2.0.0 нерабочие числовые `pos=1` (отбрасываемые `delete_pos_1` в `zapret-lib.lua` и отклоняемые `fakedsplit`) сдвинуты в `pos=2`.
 - Game Filter **выключен**. В конфигах Flowseal 2.0.0 закомментированы примеры `GameFilter_TCP` / `GameFilter_UDP` в `CUSTOM`, а для kinlay0 игровые фрагменты лежат в `game-profiles/*.args`.
 
-Все 65 стандартных стратегий (24 из Flowseal 2.0.0 + 33 из kinlay0 + 8 из nfqws2-android) сохраняют исходные desync-цепочки (с правкой мёртвого `pos=1` → `pos=2` в Flowseal 2.0.0 для корректной работы под Lua API). Для Discord/game используются blobs из BAT 2.0.0, не произвольные alias.
+Все 76 стандартных стратегий (24 из Flowseal 2.0.0 + 44 из kinlay0 + 8 из nfqws2-android) сохраняют исходные desync-цепочки (с правкой мёртвого `pos=1` → `pos=2` в Flowseal 2.0.0 для корректной работы под Lua API). Для Discord/game используются blobs из BAT 2.0.0, не произвольные alias.
 
 Особенности отдельных стратегий:
 
 - **ALT5** — без отдельного `IP_TLS_8443`; общий `syndata` + `multidisorder` и отдельный профиль `Google_ALT5`.
 - **ALT7**, **FAKE TLS AUTO ALT3**, **FAKE TLS AUTO ALT4** — QUIC дополнительно использует `quic-upgrade.lua` (`--lua-desync=quic_upgrade`).
 - **EXP** — свой QUIC-профиль без ограничения порта (`--filter-l7=quic`), приоритет у `Googlevideo` и `Youtube`.
-- **`k0-alt14` / `alt15` / `alt16` / `syndata`** — порты из kinlay0 v1.1.5 (Windows/winws2). Их Lua-библиотеки побайтово совпадают с нашими, поэтому desync-цепочки перенесены без изменений; у `ip tls` (`80,443,8443`) отдельный 8443-профиль вынесен в `NFQWS_ARGS_CUSTOM`, а для `80/443` добавлены исключения пользовательских списков, чтобы не перехватывать доменные профили. Игровые профили лежат в `game-profiles/{k0-alt14,alt15,alt16,syndata}.args` и **не включаются по умолчанию** (диапазон 1024–65535 ставится только после основных профилей).
+- **`k0-alt14` / `alt15` / `alt16` / `syndata`** — порты из kinlay0 v1.2.1 (Windows/winws2; движок синхронизирован с zapret2 v1.0.8). Их Lua-библиотеки побайтово совпадают с нашими, поэтому desync-цепочки перенесены без изменений; у `ip tls` (`80,443,8443`) отдельный 8443-профиль вынесен в `NFQWS_ARGS_CUSTOM`, а для `80/443` добавлены исключения пользовательских списков, чтобы не перехватывать доменные профили. Игровые профили лежат в `game-profiles/{k0-alt14,alt15,alt16,syndata}.args` и **не включаются по умолчанию** (диапазон 1024–65535 ставится только после основных профилей).
 - В **`syndata`** включены `--ipcache-hostname=1` / `--ipcache-lifetime=7200`: техника работает на SYN-пакете, когда имя хоста ещё неизвестно. Без кэша адресов доменные списки для этого профиля не сработают. Как и в источнике, это не проверено на роутере.
 - Порты kinlay0 с именами, уже занятыми Flowseal (`ALT14`, `EXP`, `FAKE TLS AUTO`, `FAKE TLS AUTO ALT4`, `SIMPLE FAKE*`), сохранены как `k0-*.conf` — оригинальные конфиги Flowseal 2.0.0 не затирались.
 - Для kinlay0 добавлены полные блобы `tls_clienthello_firpo_ru.bin` (1830 Б), `tls_clienthello_retext_ai.bin` (1783 Б), `tls_clienthello_steam_chat_com_full.bin` (1889 Б) и `tls_clienthello_teamspeak_com_full.bin` (1892 Б). Заглушки 1100 Б, используемые старыми конфигами, не тронуты.
-- `circular` / `circular1`: профиль `ip tls` **не разделён** на 8443 и 80/443 — в нём находятся `--lua-desync=circular` и теги `strategy=N`, дублирование профиля нарушило бы ротацию. `ch_clone` — динамический ключ `tls_client_hello_clone`, а не файл блоба.
+- `circular` / `circular1` / `circular2`: профиль `ip tls` **не разделён** на 8443 и 80/443 — в нём находятся `--lua-desync=circular` и теги `strategy=N`, дублирование профиля нарушило бы ротацию. `ch_clone` — динамический ключ `tls_client_hello_clone`, а не файл блоба.
+- **`exp16`** использует `fake_switch` из `fake-switch.lua`: каждые `max_repeats` ClientHello фейк меняется на случайный `tls_*` блоб из загруженных в `NFQWS_BASE_ARGS`. `random_blob()` отбирает ключи `_G` по префиксу `tls_` с валидным заголовком TLS, поэтому в конфиг включены все 14 `tls_clienthello_*` блобов — без них подмена работать не будет.
+- **`circular2`, `exp6`–`exp14`** — новые порты kinlay0 v1.2.1: `circular2` (circular + fakeddisorder + http_hostcase + multidisorder, `strategy=N`), `exp6` (fake + fakedsplit + multisplit), `exp7`/`exp8` (fake + multisplit), `exp9`/`exp10` (fake + hostfakesplit + multisplit), `exp11` (http_domcase + tls_client_hello_clone + wsize/wssize), `exp12` (http_hostcase + multisplit + tcpseg), `exp13` (fakeddisorder + http_hostcase), `exp14` (fake + http_hostcase + multisplit + `send`/`drop` + ipfrag). `ALT14e` в v1.2.1 переименован в `EXP15` без изменения цепочки и остался у нас как `alt14e.conf`.
 - Порты из `nfqws2-android` используют списки `ipset_warp.list` / `ipset_twitter.list` (и `zapret-custom.lua` для `fake_disorder.conf`); файлы перенесены в `strategies/lua/` и `strategies/lists/`. Пути `$LUA_DIR`/`$BLOBS_DIR`/`$LISTS_DIR`/`$LOG_DIR` переведены на OpenWrt (`/etc/nfqws2/...` и `/var/log`). `ACTIVE_DISCORD_UDP.bin` / `discord_udp.bin` заменены на идентичный по хэшу `quic_initial_steamcommunity_com.bin`.
 
 ## Таблица стратегий
@@ -57,9 +59,10 @@
 | general (ALT15).bat | `alt15.conf` | kinlay0: discord.media на google `seqovl=681`, repeats=6 |
 | general (ALT16).bat | `alt16.conf` | kinlay0: google `seqovl=681`, domain/IP tls на sferum |
 | general (SYNDATA).bat | `syndata.conf` | kinlay0: `syndata` + `http_domcase`/`http_hostcase`, нужен ipcache |
-| general (ALT14e).bat | `alt14e.conf` | fake + multisplit; seqovl=1830, seqovl=681, seqovl=661 |
+| general (ALT14e).bat (EXP15) | `alt14e.conf` | fake + multisplit; seqovl=1830, seqovl=681, seqovl=661 |
 | general (CIRCULAR).bat | `circular.conf` | circular + fake + hostfakesplit + http_domcase + http_hostcase; seqovl=661, strategy=N, tls_mod |
 | general (CIRCULAR1).bat | `circular1.conf` | circular + fake + hostfakesplit + http_domcase + http_hostcase; seqovl=661, strategy=N, tls_mod |
+| general (CIRCULAR2).bat | `circular2.conf` | circular + fake + fakeddisorder + http_hostcase + multidisorder; strategy=N |
 | general (DOUBLE FAKE).bat | `double-fake.conf` | fake + multidisorder + multisplit |
 | general (DOUBLE FAKE ALT).bat | `double-fake-alt.conf` | fake + multidisorder + multisplit |
 | general (DOUBLE FAKE ALT2).bat | `double-fake-alt2.conf` | fake + multidisorder + multisplit |
@@ -68,6 +71,16 @@
 | general (EXP3).bat | `exp3.conf` | fake + multidisorder + multisplit; seqovl=661, tls_mod |
 | general (EXP4).bat | `exp4.conf` | fake + multidisorder + multisplit; seqovl=1889, tls_mod |
 | general (EXP5).bat | `exp5.conf` | fake + multisplit + tls_client_hello_clone; tls_mod |
+| general (EXP6).bat | `exp6.conf` | fake + fakedsplit + multisplit; seqovl=681, seqovl=661 |
+| general (EXP7).bat | `exp7.conf` | fake + multisplit; seqovl=681, seqovl=661 |
+| general (EXP8).bat | `exp8.conf` | fake + multisplit; seqovl=681, seqovl=661 |
+| general (EXP9).bat | `exp9.conf` | fake + hostfakesplit + multisplit; seqovl=681, seqovl=661 |
+| general (EXP10).bat | `exp10.conf` | fake + hostfakesplit + multisplit; seqovl=681, seqovl=661 |
+| general (EXP11).bat | `exp11.conf` | fake + http_domcase + multidisorder + tls_client_hello_clone + wsize; tls_mod |
+| general (EXP12).bat | `exp12.conf` | fake + http_hostcase + multisplit + tcpseg; tls_mod |
+| general (EXP13).bat | `exp13.conf` | fake + fakeddisorder + http_hostcase; tls_mod |
+| general (EXP14).bat | `exp14.conf` | drop + fake + http_hostcase + multisplit + send |
+| general (EXP16).bat | `exp16.conf` | fake + fake_switch + multisplit; seqovl=661, tls_mod |
 | general (EXPERIMENTAL TS).bat | `experimental-ts.conf` | fake + multidisorder + multisplit |
 | `general (FAKE TLS AUTO ALT4).bat` | `k0-fake-tls-auto-alt4.conf` | kinlay0: fake + multisplit; seqovl=681 |
 | general (FAKE TLS AUTO ALT5).bat | `fake-tls-auto-alt5.conf` | fake + multidisorder |
@@ -181,9 +194,9 @@ sh strategies/verification/check-on-device.sh /etc/nfqws2/nfqws2.conf --intercep
 
 ## Проверки комплекта
 
-- Все **71** `.conf` из `strategies/nfqws2/` проходят `sh -n`, раскрытие переменных в POSIX `sh` и согласование ссылок на `blobs/` / `lists/` / `lua/`.
+- Все **82** `.conf` из `strategies/nfqws2/` проходят `sh -n`, раскрытие переменных в POSIX `sh` и согласование ссылок на `blobs/` / `lists/` / `lua/`.
 - Ссылки на `lists` / `blobs` в конфигах согласованы с файлами репозитория; **51** исходный `.bin` сверен через [`strategies/blobs/SHA256SUMS`](../blobs/SHA256SUMS).
-- Набор из 8 Lua-модулей (`zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua`, `zapret-custom.lua`, `flowseal-compat.lua`, `quic-upgrade.lua`, `wssize-compensate.lua`, `wssize-retry.lua`) хранится в `strategies/lua/`.
+- Набор из 9 Lua-файлов (`zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua`, `zapret-custom.lua`, `flowseal-compat.lua`, `fake-switch.lua`, `quic-upgrade.lua`, `wssize-compensate.lua`, `wssize-retry.lua`) хранится в `strategies/lua/`.
 - Результаты: `strategies/verification/results.json`, карта профилей: `profile-map.json`.
 
-Источники: Flowseal 2.0.0; [bol-van/zapret2 v1.0.7](https://github.com/bol-van/zapret2/releases/tag/v1.0.7); структура переменных службы — [nfqws-keenetic common init](https://github.com/nfqws/nfqws-keenetic/blob/master/etc/init.d/common).
+Источники: Flowseal 2.0.0; [bol-van/zapret2 v1.0.8](https://github.com/bol-van/zapret2/releases/tag/v1.0.8); структура переменных службы — [nfqws-keenetic common init](https://github.com/nfqws/nfqws-keenetic/blob/master/etc/init.d/common).
