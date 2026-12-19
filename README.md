@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.3**) — ядро меню
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.4**) — ядро меню
 - Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
@@ -411,6 +411,14 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.3.4
+
+- **Стратегии kinlay0 v1.2.1 (zapret2 v1.0.8)**:
+  - Синхронизированы Lua-библиотеки `zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua` с [`kinlay0/zapret2-discord-youtube-strats`](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.2.1 (zapret2 v1.0.8); добавлен модуль `fake-switch.lua` с desync-функцией `fake_switch`.
+  - Портированы 11 новых стратегий: `circular2`, `exp6`–`exp14`, `exp16` (с игровыми профилями `game-profiles/*.args`). `ALT14e` в v1.2.1 переименован в `EXP15` без изменения цепочки и сохранён как `alt14e.conf`. Всего в репозитории **82** `.conf` (44 порта kinlay0).
+  - Исправлены неопределённые fallback-алиасы блобов в `circular.conf`, `circular1.conf`, `exp5.conf`.
+  - Обновлены `strategies/verification/profile-map.json`, `results.json` (82 стратегии), `strategies/nfqws2/README.md` и `SHA256SUMS`.
 
 ### 0.3.3
 
