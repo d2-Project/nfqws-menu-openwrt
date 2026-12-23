@@ -238,7 +238,6 @@ echo 'Package preparation, failed install and rollback'
 )
 (
   echo original > "$conf"
-  confirm_no() { return 0; }
   refresh_opkg_cache() { :; }
   pkg_version() { echo 1.0; }
   is_installed() { [ "$1" = nfqws-keenetic ] && [ -f "$sandbox/installed" ]; }
@@ -248,13 +247,52 @@ echo 'Package preparation, failed install and rollback'
   service_restart() { echo "$1" > "$sandbox/recovered"; }
   stage_package() { return 1; }
   echo installed > "$sandbox/installed"
-  reject install_core nfqws2-keenetic example.ipk
+  confirm_no() { return 1; }
+  install_core nfqws2-keenetic example.ipk
   [ ! -e "$sandbox/removed" ]
+  confirm_no() { case "$1" in *"без авто-отката"*) return 1 ;; *) return 0 ;; esac; }
+  install_core nfqws2-keenetic example.ipk
+  [ ! -e "$sandbox/removed" ]
+  confirm_no() { return 0; }
   stage_package() { echo old.ipk; }
   reject install_core nfqws2-keenetic example.ipk
   [ "$(cat "$sandbox/installed")" = old.ipk ]
   [ "$(cat "$sandbox/recovered")" = "$INIT_BASE_DIR/nfqws" ]
   [ "$(cat "$conf")" = original ]
+)
+(
+  rm -f "$sandbox/installed" "$sandbox/web" "$sandbox/removed" "$sandbox/web_reinstalled"
+  echo installed > "$sandbox/installed"
+  echo web > "$sandbox/web"
+  confirm_no() { return 0; }
+  refresh_opkg_cache() { :; }
+  pkg_version() { echo 1.0; }
+  is_installed() {
+    case "$1" in
+      nfqws-keenetic) [ -f "$sandbox/v1" ] ;;
+      nfqws2-keenetic) [ -f "$sandbox/v2" ] ;;
+      nfqws-keenetic-web) [ -f "$sandbox/web" ] ;;
+      *) return 1 ;;
+    esac
+  }
+  echo 1 > "$sandbox/v1"
+  stage_package() { echo "$1.ipk"; }
+  pkg_remove() {
+    case "$1" in
+      nfqws-keenetic) rm -f "$sandbox/v1" ;;
+      nfqws-keenetic-web) rm -f "$sandbox/web" ;;
+    esac
+  }
+  pkg_install_file() { echo 1 > "$sandbox/v2"; }
+  pkg_install() {
+    case "$1" in
+      nfqws-keenetic-web.ipk) echo 1 > "$sandbox/web"; echo "$1" > "$sandbox/web_reinstalled" ;;
+    esac
+  }
+  service_restart() { return 0; }
+  install_core nfqws2-keenetic example.ipk
+  [ -f "$sandbox/v2" ] && [ -f "$sandbox/web" ]
+  [ "$(cat "$sandbox/web_reinstalled")" = nfqws-keenetic-web.ipk ]
 )
 
 echo 'Remote blob aliases'
@@ -310,5 +348,152 @@ echo 'AS aggregation, order, normalization, partial download'
   fetch_url() { echo 192.0.2.0/24; case "$1" in *AS2*) return 1 ;; esac; }
   reject _as_download_group "$sandbox/net" "AS1 AS2" 2>/dev/null
   [ "$(cat "$sandbox/net")" = 10.1.0.0/16 ]
+)
+
+echo 'v0.3.5 regression checks (A1-A4, C2, C4-C6)'
+(
+  mkdir -p "$MENU_PIDFILE.lock"
+  ensure_single_instance
+  [ -s "$MENU_PIDFILE.lock/pid" ]
+  upd_cleanup
+  [ ! -e "$MENU_PIDFILE.lock" ]
+)
+(
+  # Re-source real detect_isp_interface (earlier test stubbed it at top-level)
+  . ./modules/strategy.sh
+  fakebin="$sandbox/fakebin"
+  mkdir -p "$fakebin"
+  for tool in ubus uci ip route jsonfilter; do
+    printf '#!/bin/sh\nexit 1\n' > "$fakebin/$tool"
+    chmod +x "$fakebin/$tool"
+  done
+  PATH="$fakebin:$PATH"
+  ubus() { echo '{"up":false}'; }
+  jsonfilter() { echo false; }
+  uci() { fail "uci must not run when wan.up=false"; }
+  ip() { echo 'default via 10.0.0.1 dev wwan0'; }
+  [ "$(detect_isp_interface)" = wwan0 ]
+  ubus() { :; }
+  jsonfilter() { :; }
+  uci() { return 1; }
+  ip() { :; }
+  route() { :; }
+  [ -z "$(detect_isp_interface)" ]
+)
+(
+  v6conf="$sandbox/v6.conf"
+  printf 'ISP_INTERFACE=eth1\nIPV6_ENABLED=1\n' > "$v6conf"
+  detect_isp_interface() { echo eth1; }
+  ubus() { echo '{"up":false,"l3_device":"eth1.6"}'; }
+  jsonfilter() {
+    case "$*" in
+      *@.up*) echo false ;;
+      *) echo eth1.6 ;;
+    esac
+  }
+  iface_has_global_ipv6() { case "$1" in *eth1.6*) return 0 ;; *) return 1 ;; esac; }
+  fix_isp_interface "$v6conf" eth1 1 >/dev/null
+  [ "$(_conf_get_kv "$v6conf" ISP_INTERFACE)" = eth1 ]
+  [ "$(_conf_get_kv "$v6conf" IPV6_ENABLED)" = 0 ]
+)
+(
+  rkn_dir=$(nfqws_lists_dir 2)
+  mkdir -p "$rkn_dir" "$sandbox/s"
+  printf '#!/bin/sh\nexit 0\n' > "$INIT_BASE_DIR/nfqws2"
+  chmod +x "$INIT_BASE_DIR/nfqws2"
+  c2=$(nfqws_conf_path 2)
+  printf 'ISP_INTERFACE=wan\nNFQWS_ARGS="--filter-tcp=443"\nMODE_LIST="--hostlist=%s/rkn.list"\nTCP_PORTS=443\nUDP_PORTS=443\n' "$rkn_dir" > "$c2"
+  rm -f "$rkn_dir/rkn.list"
+  download_file() {
+    printf 'ISP_INTERFACE=wan\nNFQWS_ARGS="--filter-tcp=443"\nTCP_PORTS=443\nUDP_PORTS=443\n' > "$2"
+  }
+  detect_isp_interface() { echo wan; }
+  iface_has_global_ipv6() { return 1; }
+  ubus() { :; }
+  jsonfilter() { :; }
+  check_blobs() { return 0; }
+  check_lua() { return 0; }
+  check_lists() { return 0; }
+  strategy_running() { return 1; }
+  confirm_no() { return 1; }
+  reject apply_strategy 2 demo.conf
+  grep -q 'rkn.list' "$c2"
+  confirm_no() {
+    case "$*" in
+      *"без привязки rkn.list"*) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  apply_strategy 2 demo.conf >/dev/null
+  reject grep -q 'rkn.list' "$c2"
+
+  ulist_dir="$sandbox/ulists"
+  mkdir -p "$ulist_dir"
+  echo old-user > "$ulist_dir/user.list"
+  echo old-exclude > "$ulist_dir/exclude.list"
+  printf 'A="--hostlist=%s/user.list"\nB="--hostlist-exclude=%s/exclude.list"\n' "$ulist_dir" "$ulist_dir" > "$sandbox/ul.conf"
+  download_file() {
+    case "$1" in
+      *user.list*) echo new-user > "$2"; return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  reject update_lists 2 "$sandbox/ul.conf"
+  [ "$(cat "$ulist_dir/user.list")" = old-user ]
+  [ "$(cat "$ulist_dir/exclude.list")" = old-exclude ]
+  set -- "$ulist_dir"/*.new.*
+  [ ! -e "$1" ]
+)
+(
+  parse_fake_blobs strategies/nfqws2/circular2.conf "$sandbox/bmap" "$sandbox/blist"
+  reject grep -q '|ch_clone|' "$sandbox/blist"
+  grep -q '|tls_clienthello_retext_ai|' "$sandbox/blist"
+  grep -q '|tls_clienthello_5ka_ru|' "$sandbox/blist"
+  parse_fake_blobs strategies/nfqws2/exp16.conf "$sandbox/bmap" "$sandbox/blist"
+  grep -q '|tls_clienthello_www_sferum_ru|' "$sandbox/blist"
+  printf 'NFQWS_ARGS="--lua-desync=fake_switch:mode=fake:blob=my_fs_blob:repeats=4"\n' > "$sandbox/fs.conf"
+  parse_fake_blobs "$sandbox/fs.conf" "$sandbox/bmap" "$sandbox/blist"
+  grep -q '|my_fs_blob|' "$sandbox/blist"
+)
+(
+  ip1="$(nfqws_lists_dir 1)/ipset.list"
+  mkdir -p "${ip1%/*}"
+  echo old-ipset > "$ip1"
+  echo new-ipset > "$sandbox/new-ipset"
+  service_restart() { return 1; }
+  reject _ipset_apply 1 "$sandbox/new-ipset"
+  [ "$(cat "$ip1")" = old-ipset ]
+)
+(
+  printf 'before\n%s\n192.0.2.1\ta.example\n' "$HOSTS_MARK_BEGIN" > "$CONF_BASE_DIR/hosts"
+  reject hosts_existing_pairs
+)
+(
+  for spec in '1:strategies/nfqws1/alt.conf' '2:strategies/nfqws2/circular.conf' '2:strategies/nfqws2/general.conf'; do
+    ver="${spec%%:*}"
+    src="${spec#*:}"
+    dst="$sandbox/rkn-$(basename "$src")"
+    grep -v 'rkn\.list' "$src" > "$dst"
+    inject_rkn_into_mode_list "$ver" "$dst" 1 >/dev/null
+    sh -n "$dst"
+    [ "$_RKN_CONF_CHANGED" = 1 ]
+    grep -qF -- "$(rkn_hostlist_arg "$ver")" "$dst"
+    # Verify closing quote is NOT on the first MODE_LIST line when multiline
+    awk -v arg="$(rkn_hostlist_arg "$ver")" '
+      /^MODE_LIST="/ { inml=1; if ($0 ~ /"$/) { inml=0; found=(index($0, arg)>0) } next }
+      inml { if (index($0, arg)>0) seen=1; if ($0 ~ /"$/) { inml=0; found=seen; if (index($0, arg)==0) bad=1 } }
+      END { exit ((found && !bad) ? 0 : 1) }
+    ' "$dst"
+    cp "$dst" "$dst.once"
+    inject_rkn_into_mode_list "$ver" "$dst" 1 >/dev/null
+    [ "$_RKN_CONF_CHANGED" = 0 ]
+    cmp "$dst" "$dst.once"
+  done
+  dst="$sandbox/rkn-fail.conf"
+  printf 'MODE_LIST="--hostlist=/etc/nfqws2/lists/user.list\n           --hostlist-exclude=/etc/nfqws2/lists/exclude.list"\n' > "$dst"
+  mv() { return 1; }
+  reject inject_rkn_into_mode_list 2 "$dst" 1
+  set -- "$dst".mode.* "$dst".rkn.*
+  [ ! -e "$1" ] && [ ! -e "$2" ]
 )
 echo 'OK'

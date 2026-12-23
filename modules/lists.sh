@@ -57,14 +57,23 @@ _ipset_fetch_clean() {
 }
 
 _ipset_apply() {
-  local ver="$1" src="$2" dest
+  local ver="$1" src="$2" dest bak=""
   dest="$(nfqws_lists_dir "$ver")/ipset.list"
   mkdir -p "${dest%/*}" && replace_file "$src" "$dest" || return 1
+  bak="${LAST_BACKUP:-}"
   info "Записано: $dest ($_LIST_CLEAN_COUNT строк)"
-  service_restart "$(nfqws_init_path "$ver")" || {
+  if ! service_restart "$(nfqws_init_path "$ver")"; then
     error "Не удалось перезапустить NFQWS v$ver"
+    if [ -n "$bak" ] && [ -f "$bak" ]; then
+      if cp -p "$bak" "${dest}.rb.$$" && mv -f "${dest}.rb.$$" "$dest"; then
+        warn "Восстановлен предыдущий $dest из $bak"
+        service_restart "$(nfqws_init_path "$ver")" || true
+      else
+        rm -f "${dest}.rb.$$"
+      fi
+    fi
     return 1
-  }
+  fi
 }
 
 update_ipset_list() {
@@ -125,7 +134,7 @@ RKN_LIST_MIRROR_URL="http://mizulina.shit.vc:666/IndeecFOX/zapret4rocket/master/
 # Применить rkn.list к выбранной версии: $1=ver $2=src_tmp $3=count $4=skip_download
 _rkn_apply_for_ver() {
   local ver="$1" src_tmp="$2" cnt="$3" skip_dl="$4"
-  local dest init_script conf need_restart=0
+  local dest init_script conf conf_bak="" need_restart=0
 
   dest=$(rkn_list_path "$ver") || return 1
   init_script=$(nfqws_init_path "$ver")
@@ -139,7 +148,8 @@ _rkn_apply_for_ver() {
 
   _RKN_CONF_CHANGED=0
   [ -s "$dest" ] || { error "Нет непустого $dest"; return 1; }
-  inject_rkn_into_mode_list "$ver" "$conf" || return 1
+  [ -f "$conf" ] && { backup_file "$conf" || return 1; conf_bak="${LAST_BACKUP:-}"; }
+  inject_rkn_into_mode_list "$ver" "$conf" 1 || return 1
   [ "${_RKN_CONF_CHANGED:-0}" -eq 1 ] && need_restart=1
 
   if [ "$need_restart" -eq 1 ]; then
@@ -147,6 +157,14 @@ _rkn_apply_for_ver() {
       info "Сервис перезапущен ($init_script)."
     else
       error "Не удалось перезапустить $init_script"
+      if [ "${_RKN_CONF_CHANGED:-0}" -eq 1 ] && [ -n "$conf_bak" ] && [ -f "$conf_bak" ]; then
+        if cp -p "$conf_bak" "${conf}.rb.$$" && mv -f "${conf}.rb.$$" "$conf"; then
+          warn "Восстановлен предыдущий $conf из $conf_bak"
+          service_restart "$init_script" || true
+        else
+          rm -f "${conf}.rb.$$"
+        fi
+      fi
       return 1
     fi
   else

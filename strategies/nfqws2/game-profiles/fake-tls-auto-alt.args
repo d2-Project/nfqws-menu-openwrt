@@ -9,7 +9,7 @@
 --payload=unknown
 --lua-desync=fake:blob=tls_clienthello_www_sferum_ru:repeats=8:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:payload=~empty
 --payload=known,unknown
---lua-desync=fakedsplit:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=8:payload=~empty:pos=1
+--lua-desync=fakedsplit:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=8:payload=~empty:pos=2
 --new
 --filter-udp=1024-65535
 --ipset=/etc/nfqws2/lists/ipset.list

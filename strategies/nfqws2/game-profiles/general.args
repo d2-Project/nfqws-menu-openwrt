@@ -3,7 +3,7 @@
 --ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list
 --out-range=<n3
 --payload=known,unknown
---lua-desync=multisplit:payload=~empty:pos=1:seqovl=568:seqovl_pattern=tls_clienthello_4pda_to
+--lua-desync=multisplit:payload=~empty:pos=2:seqovl=568:seqovl_pattern=tls_clienthello_4pda_to
 --new
 --filter-udp=1024-65535
 --ipset=/etc/nfqws2/lists/ipset.list

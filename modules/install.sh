@@ -79,7 +79,10 @@ install_core() (
     *) return 1 ;;
   esac
   if is_installed "$tx_other"; then
-    confirm_no "Удалить $tx_other и его веб-интерфейс для установки $tx_pkg?" || return 1
+    if ! confirm_no "Удалить $tx_other и его веб-интерфейс для установки $tx_pkg?"; then
+      info "Отменено."
+      return 0
+    fi
     switching=1
   else
     old_ver="$current"
@@ -91,9 +94,19 @@ install_core() (
     if [ -z "$archive" ]; then
       archive=$(stage_package "$tx_pkg" "$tx_work/new") || return 1
     fi
-    tx_old_archive=$(stage_package "$tx_other" "$tx_work/old" "$(pkg_version "$tx_other")") || return 1
+    if ! tx_old_archive=$(stage_package "$tx_other" "$tx_work/old" "$(pkg_version "$tx_other")"); then
+      warn "Не удалось подготовить $tx_other для авто-отката."
+      if ! confirm_no "Продолжить переключение без авто-отката $tx_other?"; then
+        info "Отменено."
+        return 0
+      fi
+      tx_old_archive=""
+    fi
     if is_installed nfqws-keenetic-web; then
-      tx_web_archive=$(stage_package nfqws-keenetic-web "$tx_work/web" "$(pkg_version nfqws-keenetic-web)") || return 1
+      tx_web_archive=$(stage_package nfqws-keenetic-web "$tx_work/web" "$(pkg_version nfqws-keenetic-web)") || {
+        warn "Не удалось подготовить nfqws-keenetic-web для сохранения."
+        tx_web_archive=""
+      }
     fi
   fi
   tx_init=$(nfqws_init_path "$old_ver")
@@ -124,6 +137,9 @@ install_core() (
     return 1
   fi
   if [ "$tx_active" = 1 ]; then service_restart "$(nfqws_init_path "$current")" || return 1; fi
+  if [ -n "$tx_web_archive" ] && ! is_installed nfqws-keenetic-web; then
+    pkg_install "$tx_web_archive" || warn "Не удалось восстановить nfqws-keenetic-web автоматически."
+  fi
   trap - EXIT HUP INT TERM
   rm -rf "$tx_work"
 )
@@ -134,6 +150,7 @@ install_nfqws() {
     ensure_opkg_repo "$pkg" "$(nfqws_feed_url "$pkg")" || return 1
   install_core "$pkg" || { refresh_opkg_cache; error "Не удалось установить $pkg"; return 1; }
   refresh_opkg_cache
+  is_installed "$pkg" || return 0
   info "$pkg установлен."
   ask_web_install
 }
@@ -276,6 +293,9 @@ install_package_direct() {
   fi
   rm -f "$dest"
   refresh_opkg_cache
+  case "$pkg" in
+    nfqws-keenetic|nfqws2-keenetic) is_installed "$pkg" || return 0 ;;
+  esac
 
   installed=$(pkg_version "$pkg" || true)
   if [ "$(ver_norm "$installed")" != "$ver" ]; then
@@ -330,7 +350,7 @@ menu_install_nfqws() {
   printf "  %s4)%s  ${LBL_INSTALL_DIRECT}\n" "$GREEN" "$NC"
   printf "  %s0)%s  ${LBL_BACK_ITEM}\n" "$DIM" "$NC"
   ask "${LBL_YOUR_CHOICE} [0]: "
-  read_menu choice
+  read_menu choice || return 0
   case "$choice" in
     1) install_nfqws nfqws-keenetic ;;
     2) install_nfqws nfqws2-keenetic ;;

@@ -91,6 +91,10 @@ jobs:
             bash -n "$file"
             busybox ash -n "$file"
           done
+          if grep -REn 'pos=1([:,"[:space:]]|$)' strategies/nfqws2/game-profiles/*.args; then
+            echo "ERROR: found numeric pos=1 in game-profiles/*.args" >&2
+            exit 1
+          fi
           bash tests/regression.sh
           # Exercise BusyBox awk, sort and sh even on a runner with GNU utilities.
           applets=$(mktemp -d)
@@ -136,6 +140,7 @@ jobs:
           # Сортировка по пути — стабильный diff
           find . -type f \
             ! -path './.git/*' \
+            ! -path './.workbuddy-ai/*' \
             ! -name 'SHA256SUMS' \
             ! -path './strategies/blobs/SHA256SUMS' \
             -print0 \
@@ -174,4 +179,5 @@ jobs:
           fi
 
           git commit -m "chore: update SHA256SUMS [skip ci]"
+          git pull --rebase origin main
           git push

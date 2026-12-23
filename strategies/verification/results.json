@@ -606,6 +606,15 @@
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     },
     {
+      "config": "rtk_mmsk.conf",
+      "shell_syntax": "PASS",
+      "shell_expansion": "PASS",
+      "service_settings": "PASS",
+      "blob_and_list_references": "PASS",
+      "effective_active_profiles": 10,
+      "note": "Ported from rndnaame/nfqws-menu (OpenWrt paths, pos=2, removed ipset-exclude.list); not tested on router"
+    },
+    {
       "config": "simple-fake-alt3.conf",
       "shell_syntax": "PASS",
       "shell_expansion": "PASS",
@@ -719,7 +728,7 @@
       "note": "Ported from dea1hwatcher/nfqws2-android; custom Lua helpers required; not tested on router"
     }
   ],
-  "total_configs": 82,
+  "total_configs": 83,
   "lua_syntax": "Not run on Windows; Lua modules from upstream Flowseal 2.0.0 / bol-van zapret2 v1.0.7",
   "source_blobs": "Verified via strategies/blobs/SHA256SUMS",
   "native_nfqws2_dry_run": "Not run; target Linux/OpenWrt runtime unavailable on host (check-on-device.sh --dry-run verified via sh mock)",

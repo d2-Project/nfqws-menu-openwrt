@@ -4,7 +4,7 @@
 
 Подготовлены [@Nare51](https://github.com/Nare51) с использованием ИИ.
 
-В каталоге **82** `.conf`: **24** стандартных из Flowseal 2.0.0, **44** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.2.1, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`) и **6** отдельных кастомных конфигов сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa`).
+В каталоге **83** `.conf`: **24** стандартных из Flowseal 2.0.0, **44** порта из [kinlay0/zapret2-discord-youtube-strats](https://github.com/kinlay0/zapret2-discord-youtube-strats) v1.2.1, **8** портов из [dea1hwatcher/nfqws2-android](https://github.com/dea1hwatcher/nfqws2-android) (кроме `smart` и `tr_*`), **6** отдельных кастомных конфигов сообщества (`MartinBacker`, `Uvvi2`, `alt4_mod`, `eduncey`, `hardcorp74`, `krushaaa`) и **1** порт из апстрима [rndnaame/nfqws-menu](https://github.com/rndnaame/nfqws-menu) (`rtk_mmsk`).
 
 Формат соответствует службе nfqws2: `NFQWS_BASE_ARGS`, `NFQWS_ARGS`, `NFQWS_ARGS_QUIC`, `NFQWS_ARGS_UDP`, `MODE_LIST` / `MODE_ALL` / `MODE_AUTO`, `NFQWS_EXTRA_ARGS`, `NFQWS_ARGS_IPSET`, `NFQWS_ARGS_CUSTOM` и служебные настройки. Отдельный run.sh не нужен.
 
@@ -45,6 +45,7 @@
 | `general (ALT2).bat` | `alt2.conf` | multisplit seqovl=652 pos=2 |
 | `general (ALT3).bat` | `alt3.conf` | fake + hostfakesplit (ya.ru), ts |
 | `general (ALT4).bat` | `alt4.conf` | fake + multisplit, badseq +1000 |
+| `rtk_mmsk.conf` (upstream) | `rtk_mmsk.conf` | ALT4 AUTO + YT media TCP (`googlevideo`, без `redirector`) |
 | `general (ALT5).bat` | `alt5.conf` | syndata + multidisorder 2,midsld |
 | `general (ALT6).bat` | `alt6.conf` | multisplit seqovl=681 pos=2 |
 | `general (ALT7).bat` | `alt7.conf` | multisplit pos=2,sld+2 seqovl=600 + quic_upgrade |
@@ -194,7 +195,7 @@ sh strategies/verification/check-on-device.sh /etc/nfqws2/nfqws2.conf --intercep
 
 ## Проверки комплекта
 
-- Все **82** `.conf` из `strategies/nfqws2/` проходят `sh -n`, раскрытие переменных в POSIX `sh` и согласование ссылок на `blobs/` / `lists/` / `lua/`.
+- Все **83** `.conf` из `strategies/nfqws2/` проходят `sh -n`, раскрытие переменных в POSIX `sh` и согласование ссылок на `blobs/` / `lists/` / `lua/`.
 - Ссылки на `lists` / `blobs` в конфигах согласованы с файлами репозитория; **51** исходный `.bin` сверен через [`strategies/blobs/SHA256SUMS`](../blobs/SHA256SUMS).
 - Набор из 9 Lua-файлов (`zapret-lib.lua`, `zapret-antidpi.lua`, `zapret-auto.lua`, `zapret-custom.lua`, `flowseal-compat.lua`, `fake-switch.lua`, `quic-upgrade.lua`, `wssize-compensate.lua`, `wssize-retry.lua`) хранится в `strategies/lua/`.
 - Результаты: `strategies/verification/results.json`, карта профилей: `profile-map.json`.

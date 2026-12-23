@@ -11,7 +11,7 @@
 --lua-desync=fake:blob=0x00000000:repeats=11:tcp_seq=-10000:tcp_ack=-66000:tcp_ts_up:payload=~empty
 --lua-desync=fake:blob=tls_clienthello_www_sferum_ru:repeats=11:tcp_seq=-10000:tcp_ack=-66000:tcp_ts_up:payload=~empty
 --payload=known,unknown
---lua-desync=multidisorder_legacy:payload=~empty:pos=1,midsld
+--lua-desync=multidisorder_legacy:payload=~empty:pos=2,midsld
 --new
 --filter-udp=1024-65535
 --ipset=/etc/nfqws2/lists/ipset.list

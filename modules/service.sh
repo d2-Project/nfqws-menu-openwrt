@@ -230,12 +230,11 @@ service_upx_compress() {
     esac
     if [ -n "$init_upx" ] && [ -x "$init_upx" ] && proc_running "${b##*/}"; then
       if [ "$stop_svc" -eq 1 ]; then
-        UPX_STOPPED="$UPX_STOPPED $init_upx"
         if "$init_upx" stop; then
+          UPX_STOPPED="${UPX_STOPPED:+$UPX_STOPPED }$init_upx"
           runnable="$runnable $b"
         else
           warn "Не удалось остановить $init_upx, пропускаем $b"
-          UPX_STOPPED=${UPX_STOPPED% *}
         fi
       else
         warn "  пропуск $b: сервис запущен — сжимайте после его остановки."
@@ -551,7 +550,10 @@ EOF
     rm -f "$fixed"
     return 1
   fi
-  cp "$fixed" "$st"
+  if ! replace_file "$fixed" "$st"; then
+    rm -f "$fixed"
+    return 1
+  fi
   info "  База opkg восстановлена: записей ~$n0 -> $n1 (NUL-байты удалены)."
   rm -f "$fixed"
   return 0

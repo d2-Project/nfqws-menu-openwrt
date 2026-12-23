@@ -20,10 +20,14 @@ hosts_strip_block() {
      END {if (skip) exit 1}' "$1"
 }
 
-# Пары «IP<TAB>DOMAIN» из текущего блока /etc/hosts
+# Пары «IP<TAB>DOMAIN» из текущего блока /etc/hosts (с проверкой парности маркеров)
 hosts_existing_pairs() {
+  [ -f "$CONF_BASE_DIR/hosts" ] || return 0
   awk -v B="$HOSTS_MARK_BEGIN" -v E="$HOSTS_MARK_END" \
-    '$0 == B { inb=1; next } $0 == E { inb=0; next } inb && NF >= 2 { print $1 "\t" $2 }' "$CONF_BASE_DIR/hosts" 2>/dev/null
+    '$0 == B { if (inb || seen++) exit 1; inb=1; next }
+     $0 == E { if (!inb) exit 1; inb=0; next }
+     inb && NF >= 2 { print $1 "\t" $2 }
+     END { if (inb) exit 1 }' "$CONF_BASE_DIR/hosts"
 }
 
 # Текущие статические записи — форматированные строки на stdout
@@ -227,8 +231,13 @@ EOF
     [ "$c" = "88" ] && want_delete=1 && break
   done
   if [ "$want_delete" -eq 1 ]; then
-    local existing_cnt
-    existing_cnt=$(hosts_existing_pairs | wc -l | tr -d ' ')
+    local existing_out existing_cnt
+    if ! existing_out=$(hosts_existing_pairs); then
+      error "Повреждены маркеры блока nfqws-menu в $CONF_BASE_DIR/hosts"
+      rm -f "$tmp" "$sec_file"
+      return 1
+    fi
+    existing_cnt=$(printf '%s\n' "$existing_out" | awk 'NF { c++ } END { print c + 0 }')
     if [ "${existing_cnt:-0}" -eq 0 ]; then
       info "Записей nfqws-menu в /etc/hosts нет."
       rm -f "$tmp" "$sec_file"

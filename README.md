@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.4**) — ядро меню
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.5**) — ядро меню
 - Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
@@ -411,6 +411,30 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.3.5
+
+- **Стабильность и восстановление**:
+  - `ensure_single_instance()`: восстановление пустого каталога блокировки после `SIGKILL` (пауза и атомарный `$lock/recover`).
+  - `detect_isp_interface()`: при `wan.up=false` выполняется переход к `ip route` / `route -n` / `route` вместо раннего выхода.
+  - `fix_isp_interface()`: неактивный `wan6` (`@.up=false`) не добавляется; при подтверждённом IPv4-only WAN сбрасывается `IPV6_ENABLED=0` (`previous_v6` сохраняется только при неподтверждённом/офлайн WAN).
+  - `prepare_strategy()` и `update_lists()`: при отсутствии/пустоте `rkn.list` запрашивается подтверждение на продолжение без привязки `rkn.list`; все списки сначала скачиваются во временные `*.new.$$` и применяются только при успехе всех загрузок.
+  - `install_core()`, `_ipset_apply()`, `_rkn_apply_for_ver()`, `menu_change_fake_blob()`: корректный код выхода `0` при отмене (и в вызывающих `install_nfqws()` / `install_package_direct()`), запрос подтверждения при отсутствии старого пакета для авто-отката, сохранение/переустановка `nfqws-keenetic-web`, проверка SHA256 скачанного `.bin` и откат конфигов/списков при сбое `service_restart`.
+  - `service_upx_compress()` / `_opkg_repair_status()`: учёт `UPX_STOPPED` только после успешного `stop`, атомарное обновление `opkg/status` через `replace_file()`.
+  - `hosts_existing_pairs()` / `inject_rkn_into_mode_list()`: проверка парности маркеров `hosts`, корректная вставка `rkn.list` в многострочный `MODE_LIST` и очистка временных файлов при сбое `mv`.
+  - `modules/tgws.sh`: `mktemp` вместо предсказуемого `/tmp/tgws-conf.$$` (сохраняет права `0600` для секретов).
+- **Трафик, DPI, стратегии и hosts**:
+  - Сдвинут числовой `pos=1` → `pos=2` в 9 файлах `strategies/nfqws2/game-profiles/*.args`.
+  - `strategies/nfqws2/circular2.conf`: добавлен `--hostlist-exclude=/etc/nfqws2/lists/rkn.list` в `CUSTOM seg#3` (`80,443,8443`).
+  - `strategies/nfqws2/alt7.conf`: добавлены `--ipcache-hostname=1` и `--ipcache-lifetime=7200`.
+  - `strategies/lua/fake-switch.lua`: сохранение дополнительных аргументов (`tcp_seq`, `tcp_ack`, `badsum`, `tcp_md5`, `ttl`, `autottl` и др.) при пересборке `desync.arg`.
+  - `modules/blobs.sh`: `parse_fake_blobs()` пропускает виртуальный `ch_clone` и распознаёт `syndata:blob=`, `fake_switch:...:blob=`, `fakeddisorder:...:pattern=`, `tls_client_hello_clone:...:fallback=`.
+  - Портирована стратегия `strategies/nfqws2/rtk_mmsk.conf` из апстрима (`83` `.conf` в `strategies/nfqws2/`, пути `/etc/` и `/var/log/`, `pos=2`, удалён несуществующий `ipset-exclude.list`); обновлены `strategies/nfqws2/README.md`, `profile-map.json`, `results.json`.
+  - Обновлён `hosts` (`+16` Discord CDN записей из апстрима `3ba4d0f`).
+- **Тесты и CI**:
+  - Добавлены регрессионные проверки A1–A4, C1, C2, C4–C6 в `tests/regression.sh`.
+  - `.github/workflows/sha256sums.yml`: проверка `game-profiles/*.args` на `pos=1`, исключение `.workbuddy-ai/`, `git pull --rebase origin main` перед `git push`.
+  - Добавлен `.gitignore` (`.workbuddy-ai/`).
 
 ### 0.3.4
 

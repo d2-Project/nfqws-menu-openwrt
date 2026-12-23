@@ -414,15 +414,14 @@ tg_ws_proxy_rs_probe() {
 
   out=$(
     probe_args=""
-    trap 'rm -f "/tmp/tgws-conf.$$"' EXIT INT TERM
+    tmp_tgws_conf=$(mktemp /tmp/tgws-conf.XXXXXX) || exit 1
+    trap 'rm -f "$tmp_tgws_conf"' EXIT INT TERM
     scrub_and_source() {
-      tr -d '\r' < "$1" > "/tmp/tgws-conf.$$" 2>/dev/null || true
-      if [ -f "/tmp/tgws-conf.$$" ]; then
-        # Generated at runtime from the local service configuration.
-        # shellcheck source=/dev/null
-        . "/tmp/tgws-conf.$$" 2>/dev/null || true
-        rm -f "/tmp/tgws-conf.$$"
-      fi
+      [ -r "$1" ] || return 0
+      tr -d '\r' < "$1" > "$tmp_tgws_conf" 2>/dev/null || return 0
+      # Generated at runtime from the local service configuration.
+      # shellcheck source=/dev/null
+      . "$tmp_tgws_conf" 2>/dev/null || true
     }
     scrub_and_source "$TG_WS_PROXY_RS_CONF" 2>/dev/null
     scrub_and_source "$TG_WS_PROXY_RS_SECRET" 2>/dev/null

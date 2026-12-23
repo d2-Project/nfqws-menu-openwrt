@@ -474,7 +474,7 @@ commit_strategy() {
 # Обновить .list, на которые ссылается конфиг (или базовый набор OpenWrt).
 # auto.list (демон) и пользовательский rkn.list (п. 4) не перезаписываются.
 update_lists() {
-  local ver="$1" conf="${2:-}" dest_dir paths path name count=0
+  local ver="$1" conf="${2:-}" dest_dir paths path name alt stage staged="" count=0
   [ -n "$conf" ] || conf=$(nfqws_conf_path "$ver")
   dest_dir=$(nfqws_lists_dir "$ver")
   paths=""
@@ -486,11 +486,11 @@ update_lists() {
   fi
   for path in $paths; do
     name="${path##*/}"
-    mkdir -p "${path%/*}"
+    mkdir -p "${path%/*}" || { _cleanup_staged_lists "$staged"; return 1; }
     case "$name" in
       auto.list|exclude-extra.list|ipset_exclude-extra.list)
         if [ ! -f "$path" ]; then
-          touch "$path"
+          touch "$path" || { _cleanup_staged_lists "$staged"; return 1; }
           info "  создан пустой $path ($name)"
         else
           info "  $name уже есть (не перезаписываем)"
@@ -504,10 +504,49 @@ update_lists() {
         fi
         ;;
     esac
-    fetch_strategy_list "$path" || { error "Не удалось загрузить $path"; return 1; }
-    count=$((count + 1))
+    stage="${path}.new.$$"
+    if ! download_file "$RAW_BASE/strategies/lists/$name" "$stage"; then
+      alt=$(_list_alt_name "$name")
+      if [ -z "$alt" ] || ! download_file "$RAW_BASE/strategies/lists/$alt" "$stage"; then
+        rm -f "$stage"
+        _cleanup_staged_lists "$staged"
+        error "Не удалось загрузить $path"
+        return 1
+      fi
+    fi
+    if [ ! -s "$stage" ]; then
+      rm -f "$stage"
+      _cleanup_staged_lists "$staged"
+      error "Пустой список при загрузке $path"
+      return 1
+    fi
+    staged="${staged}${stage}|${path}
+"
   done
+  local s p
+  while IFS='|' read -r s p; do
+    [ -n "$s" ] && [ -n "$p" ] || continue
+    if ! backup_file "$p" || ! mv -f "$s" "$p"; then
+      _cleanup_staged_lists "$staged"
+      error "Не удалось обновить $p"
+      return 1
+    fi
+    info "Обновлён $p"
+    count=$((count + 1))
+  done <<EOF
+$staged
+EOF
   info "Списки обновлены ($count, auto.list не изменялся)."
+}
+
+_cleanup_staged_lists() {
+  local s p
+  [ -n "${1:-}" ] || return 0
+  while IFS='|' read -r s p; do
+    [ -n "$s" ] && rm -f "$s"
+  done <<EOF
+$1
+EOF
 }
 
 # Список *.conf из strategies/<ver>/ по корневому SHA256SUMS
@@ -551,7 +590,7 @@ list_strategies() {
 }
 
 detect_isp_interface() {
-  local iface="" wan_json up
+  local iface="" wan_json up=""
   # 1) OpenWrt ubus / uci (приоритет активному WAN-интерфейсу роутера)
   if command -v ubus >/dev/null 2>&1; then
     wan_json=$(ubus call network.interface.wan status 2>/dev/null || true)
@@ -560,9 +599,8 @@ detect_isp_interface() {
       iface=$(printf '%s' "$wan_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
       [ -z "$iface" ] && iface=$(printf '%s' "$wan_json" | jsonfilter -e '@.device' 2>/dev/null || true)
     fi
-    [ "$up" != false ] || return 0
   fi
-  if [ -z "$iface" ] && command -v uci >/dev/null 2>&1; then
+  if [ -z "$iface" ] && [ "$up" != "false" ] && command -v uci >/dev/null 2>&1; then
     iface=$(uci -q get network.wan.device || uci -q get network.wan.ifname || true)
   fi
   # 2) ip route (с фильтрацией туннельных интерфейсов VPN/контейнеров/мостов)
@@ -625,9 +663,10 @@ set_isp_interface_line() {
 # $1=conf  $2=опционально: ISP из конфига ДО смены стратегии
 fix_isp_interface() {
   local conf="$1" preferred="${2:-}" detected current ipv6_val current_ipv6 chosen iface_for_v6 conf_isp ans
+  local previous_v6="${3:-}" wan6="" wan6_json="" wan6_up="" wan_confirmed=1
   detected=$(detect_isp_interface)
-  local previous_v6="${3:-}" wan6=""
   if [ -z "$detected" ]; then
+    wan_confirmed=0
     [ "$#" -gt 1 ] || preferred=$(_conf_get_kv "$conf" ISP_INTERFACE)
     [ -n "$preferred" ] || { error "WAN неизвестен, применение отменено"; return 1; }
     warn "WAN недоступен, сохраняем $preferred"
@@ -683,7 +722,11 @@ fix_isp_interface() {
   [ -z "$iface_for_v6" ] && iface_for_v6="$detected"
 
   if command -v ubus >/dev/null 2>&1; then
-    wan6=$(ubus call network.interface.wan6 status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    wan6_json=$(ubus call network.interface.wan6 status 2>/dev/null || true)
+    wan6_up=$(printf '%s' "$wan6_json" | jsonfilter -e '@.up' 2>/dev/null || true)
+    if [ "$wan6_up" != "false" ]; then
+      wan6=$(printf '%s' "$wan6_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    fi
   fi
   if iface_has_global_ipv6 "$iface_for_v6 $wan6"; then
     ipv6_val=1
@@ -693,6 +736,9 @@ fix_isp_interface() {
            set_isp_interface_line "$conf" "$iface_for_v6 $wan6" || return 1
          fi ;;
     esac
+  elif [ "$wan_confirmed" -eq 1 ]; then
+    ipv6_val=0
+    info "Глобальный IPv6 не обнаружен на $iface_for_v6${wan6:+ $wan6} → IPV6_ENABLED=0"
   else
     ipv6_val="${previous_v6:-$(_conf_get_kv "$conf" IPV6_ENABLED)}"
     [ -n "$ipv6_val" ] || return 0
@@ -776,8 +822,12 @@ prepare_strategy() {
   fi
   if [ "$had_rkn" = 1 ]; then
     rkn_path=$(rkn_list_path "$ver") || return 1
-    [ -s "$rkn_path" ] || { error "Сначала загрузите rkn.list"; return 1; }
-    inject_rkn_into_mode_list "$ver" "$stage" 1 || return 1
+    if [ -s "$rkn_path" ]; then
+      inject_rkn_into_mode_list "$ver" "$stage" 1 || return 1
+    else
+      warn "Файл $rkn_path отсутствует или пуст."
+      confirm_no "Продолжить смену стратегии без привязки rkn.list?" || return 1
+    fi
   fi
   warn_ts_fooling "$stage"
   commit_strategy "$ver" "$stage" || return 1

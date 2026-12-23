@@ -62,15 +62,18 @@ parse_fake_blobs() {
       }
     }
 
-    # fake:blob=NAME / tls_fake_disorder:blob=NAME / fake_disorder:blob=NAME / seqovl_pattern=NAME
-    if (index(line, "blob=") == 0 && index(line, "seqovl_pattern=") == 0) next
+    # fake:blob=NAME / fake_switch:...:blob=NAME / syndata:blob=NAME / fakeddisorder:...:pattern=NAME / tls_client_hello_clone:...:fallback=NAME / seqovl_pattern=NAME
+    if (index(line, "blob=") == 0 && index(line, "seqovl_pattern=") == 0 && index(line, "pattern=") == 0 && index(line, "fallback=") == 0) next
     tmp = line
-    while (match(tmp, /((fake|tls_fake_disorder|fake_disorder):blob=|seqovl_pattern=)[^: \t"\047]+/)) {
+    while (match(tmp, /((fake|tls_fake_disorder|fake_disorder|syndata):blob=|fake_switch:([^ \t"\047]*:)?blob=|fakeddisorder:([^ \t"\047]*:)?pattern=|tls_client_hello_clone:([^ \t"\047]*:)?fallback=|seqovl_pattern=)[^: \t"\047]+/)) {
       fb = substr(tmp, RSTART, RLENGTH)
-      eq = index(fb, "=")
+      eq = 0
+      for (k = length(fb); k >= 1; k--) {
+        if (substr(fb, k, 1) == "=") { eq = k; break }
+      }
       name = substr(fb, eq + 1)
       tmp = substr(tmp, RSTART + RLENGTH)
-      if (name == "" || name ~ /^0[xX]/) continue
+      if (name == "" || name == "ch_clone" || name ~ /^0[xX]/) continue
       if (name in seen) continue
       seen[name] = 1
       idx++
@@ -237,10 +240,18 @@ menu_change_fake_blob() {
   new_path="${blobs_dir}/${new_bin}"
 
   if [ ! -f "$new_path" ]; then
+    local blob_stage="${new_path}.new.$$" sums_ok=0
     info "Скачивание $new_bin → $new_path ..."
     mkdir -p "$blobs_dir"
-    if ! download_file "${RAW_BASE}/strategies/blobs/${new_bin}" "$new_path"; then
-      error "Не удалось скачать $new_bin"
+    if ensure_blobs_sha256sums; then
+      sums_ok=1
+    fi
+    if ! download_file "${RAW_BASE}/strategies/blobs/${new_bin}" "$blob_stage" ||
+       ! [ -s "$blob_stage" ] ||
+       ! _blob_verify_sha256 "$sums_ok" "$new_bin" "$blob_stage" "post" ||
+       ! mv -f "$blob_stage" "$new_path"; then
+      rm -f "$blob_stage"
+      error "Не удалось скачать или проверить $new_bin"
       _fb_tmp_cleanup
       return 1
     fi
@@ -280,7 +291,9 @@ menu_change_fake_blob() {
     return 1
   fi
 
+  local conf_bak=""
   replace_file "$tmp" "$conf" || { _fb_tmp_cleanup; return 1; }
+  conf_bak="${LAST_BACKUP:-}"
   info "Готово: --blob=${sel_name}:@${new_path}"
   info "  (было: $sel_base → стало: $new_bin)"
 
@@ -290,6 +303,16 @@ menu_change_fake_blob() {
       info "Сервис перезапущен."
     else
       warn "Не удалось перезапустить сервис nfqws${NFQWS_VER}."
+      if [ -n "$conf_bak" ] && [ -f "$conf_bak" ]; then
+        local restore_stage="${conf}.restore.$$"
+        if cp -p "$conf_bak" "$restore_stage" && mv -f "$restore_stage" "$conf"; then
+          warn "Конфиг $conf восстановлен из бэкапа."
+          service_restart "$(nfqws_init_path "$NFQWS_VER")" || warn "Не удалось перезапустить сервис после отката."
+        else
+          rm -f "$restore_stage"
+          error "Не удалось восстановить $conf из $conf_bak"
+        fi
+      fi
       _fb_tmp_cleanup
       return 1
     fi

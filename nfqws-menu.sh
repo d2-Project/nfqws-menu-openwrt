@@ -13,7 +13,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.3.4"
+SCRIPT_VERSION="0.3.5"
 
 RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
 
@@ -987,22 +987,22 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="a6a9b4cf3383799f"
+MODULES_BUILD="e7fb86acd95a95fd"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
 awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
-blobs 90ce607af4d7d94cf5b6a83889e912c1805d2adceaf9f06b61a802fc5c3d1ad5
+blobs 115fed8077ecdc86f64c983977db7c4816baca247f2a0f006f29c5e60eb40bb3
 dns edb48d71369cedd094af1320246dba2001a06c17a305dad57fe73844f5e58e98
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
-hosts 03bdd76b21de0e9bafcb6a4bf57f0ca632fb075da3dd903f72d064c37362fd71
-install bb91180a35bac656c832281cf2cfc417d6ef661065a689023f126c073b0c156c
-lists f398cb323bc68f7152fc3b17a7c886f78d9da60698361abceaac92a8aaa7eca7
+hosts 5b7269545e5b32da15951bdcc1b68cd9abf61b187ef99c413fa4f002c4382946
+install 02cb11ba5cef414399914b939b7db11a1ffb560dcbcb1ee6671d21db8c88b153
+lists 3353a19b9b924f9ce502cfb7a883063c58d01efa685d615801fbe1aa7c5a0e91
 magitrickle ee7f35e227819b4632c97d90b06d7b1dfd8947cb83a18a78ad18bd16fd5464fb
-service 7b1b63cb2520ce48819e1a593125d362e9bbd31e905a2b113814e39fdff75ce4
-strategy 28c394128461efd00152b5aa598fecaa6f2d7143ee63d78eeaafd71fd81e5ba0
+service ba5b54852e42576cbab598ae5392d1011046f818d493f861e5d8bb7985e2bedd
+strategy 3dabee004109e75ccde5bbd714c82103195d0e1dbb6d40b14ca28bb96e319665
 telemt 34db2ac8858370c1bd09658553ec5358c84750dfd0c84db6b2dbc0e6a9d10764
-tgws 206084199acdbdad50bdb2b61d0628ac1675672b464b8d56922bf50d320cef63
+tgws 311d41db8692658f6b2326a9824925bb4596ad9ad9ee3818be3fe4a47f6570c4
 "
 
 # Зависимости модуля: что должно быть подключено до него.
@@ -2081,7 +2081,7 @@ inject_rkn_into_mode_list() {
     # awk надёжнее busybox sed (пробелы, пустые кавычки, CRLF, single quotes).
     tmp_conf="$conf.mode.$$"
     awk -v arg="$hostlist_arg" '
-      BEGIN { done=0 }
+      BEGIN { done=0; in_ml=0; qchar="\""; indent="           " }
       /^[[:space:]]*MODE_LIST=/ && !done {
         line=$0
         sub(/\r$/, "", line)
@@ -2095,20 +2095,43 @@ inject_rkn_into_mode_list() {
             content = substr(rest, 1, qpos-1)
             gsub(/[ \t]+$/, "", content)
             if (content == "")
-              print prefix arg q
+              print prefix arg q substr(rest, qpos+1)
             else
-              print prefix content " " arg q
+              print prefix content " " arg q substr(rest, qpos+1)
+            done=1
           } else {
-            print line " " arg
+            print line
+            in_ml=1
+            qchar=q
           }
         } else {
           print line " " arg
+          done=1
         }
-        done=1
+        next
+      }
+      in_ml {
+        line=$0
+        sub(/\r$/, "", line)
+        if (match(line, /^[ \t]+/)) {
+          indent = substr(line, RSTART, RLENGTH)
+        }
+        qpos = index(line, qchar)
+        if (qpos > 0) {
+          before = substr(line, 1, qpos-1)
+          after = substr(line, qpos)
+          gsub(/[ \t]+$/, "", before)
+          if (before != "") print before
+          print indent arg after
+          in_ml=0
+          done=1
+          next
+        }
+        print line
         next
       }
       { print }
-    ' "$conf" > "$tmp_conf" && mv "$tmp_conf" "$conf"
+    ' "$conf" > "$tmp_conf" && mv "$tmp_conf" "$conf" || { rm -f "$tmp_conf"; return 1; }
     if grep -qF -- "$hostlist_arg" "$conf" 2>/dev/null; then
       info "В MODE_LIST добавлено: $hostlist_arg"
       _RKN_CONF_CHANGED=1
@@ -2207,8 +2230,8 @@ inject_rkn_into_mode_list() {
       fi
       rm -f "$tmp_conf"
     else
-      [ "$skip_backup" = "1" ] || { backup_file "$conf" || return 1; skip_backup=1; }
-      mv "$tmp_conf" "$conf" || return 1
+      [ "$skip_backup" = "1" ] || { backup_file "$conf" || { rm -f "$tmp_conf"; return 1; }; skip_backup=1; }
+      mv "$tmp_conf" "$conf" || { rm -f "$tmp_conf"; return 1; }
       _RKN_CONF_CHANGED=1
       info "В CUSTOM добавлен $exclude_arg (IP-профили)"
     fi
@@ -2656,20 +2679,32 @@ MENU_PIDFILE="/tmp/nfqws-menu.pid"
 ensure_single_instance() {
   local old="" lock="$MENU_PIDFILE.lock"
   if ! mkdir "$lock" 2>/dev/null; then
-    IFS= read -r old < "$lock/pid" || return 1
-    case "$old" in ''|*[!0-9]*) return 1 ;; esac
-    if kill -0 "$old" 2>/dev/null; then
-      error "Меню уже запущено (PID $old)"
-      return 1
+    [ -s "$lock/pid" ] || sleep 1
+    if [ -s "$lock/pid" ]; then
+      IFS= read -r old < "$lock/pid" || return 1
+      case "$old" in ''|*[!0-9]*) return 1 ;; esac
+      if kill -0 "$old" 2>/dev/null; then
+        error "Меню уже запущено (PID $old)"
+        return 1
+      fi
+      # Serialize recovery of a lock left after SIGKILL.
+      mkdir "$lock/recover" 2>/dev/null || return 1
+      if [ "$(cat "$lock/pid" 2>/dev/null)" != "$old" ]; then
+        rmdir "$lock/recover"
+        return 1
+      fi
+      rm -f "$lock/pid"
+      rmdir "$lock/recover" && rmdir "$lock" && mkdir "$lock" || return 1
+    else
+      # Recover an empty lock directory left by SIGKILL before pid write.
+      mkdir "$lock/recover" 2>/dev/null || return 1
+      if [ -s "$lock/pid" ]; then
+        rmdir "$lock/recover"
+        return 1
+      fi
+      rm -f "$lock/pid"
+      rmdir "$lock/recover" && rmdir "$lock" && mkdir "$lock" || return 1
     fi
-    # Serialize recovery of a lock left after SIGKILL.
-    mkdir "$lock/recover" 2>/dev/null || return 1
-    if [ "$(cat "$lock/pid" 2>/dev/null)" != "$old" ]; then
-      rmdir "$lock/recover"
-      return 1
-    fi
-    rm -f "$lock/pid"
-    rmdir "$lock/recover" && rmdir "$lock" && mkdir "$lock" || return 1
   fi
   if ! printf '%s\n' "$$" > "$lock/pid"; then
     rm -f "$lock/pid"

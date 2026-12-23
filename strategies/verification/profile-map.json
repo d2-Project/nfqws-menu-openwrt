@@ -8877,6 +8877,165 @@
     ]
   },
   {
+    "config": "rtk_mmsk.conf",
+    "source": "upstream rndnaame/nfqws-menu rtk_mmsk.conf (Flowseal ALT4 AUTO)",
+    "custom_roles": [
+      "Discord_Media",
+      "YT_MEDIA_TCP",
+      "YT_TCP_ALT7",
+      "Youtube",
+      "IP_TLS_8443"
+    ],
+    "base": [
+      "--fastpath-workaround=auto",
+      "--blob=zero4:0x00000000",
+      "--blob=ACTIVE_DISCORD:@/etc/nfqws2/blobs/quic_initial_steamcommunity_com.bin",
+      "--blob=ACTIVE_GAME:@/etc/nfqws2/blobs/quic_initial_4pda_to.bin",
+      "--blob=quic_4pda:@/etc/nfqws2/blobs/quic_initial_4pda_to.bin",
+      "--blob=quic_5ka:@/etc/nfqws2/blobs/quic_initial_5ka_ru.bin",
+      "--blob=quic_google:@/etc/nfqws2/blobs/quic_initial_www_google_com.bin",
+      "--blob=quic_google2:@/etc/nfqws2/blobs/quic_initial_www_google_com_2.bin",
+      "--blob=quic_google3:@/etc/nfqws2/blobs/quic_initial_www_google_com_3.bin",
+      "--blob=quic_lemana:@/etc/nfqws2/blobs/quic_initial_lemana_pro.bin",
+      "--blob=quic_rutube:@/etc/nfqws2/blobs/quic_initial_rutube_ru.bin",
+      "--blob=quic_steam_chat:@/etc/nfqws2/blobs/quic_initial_steam_chat_com.bin",
+      "--blob=quic_steamcomm:@/etc/nfqws2/blobs/quic_initial_steamcommunity_com.bin",
+      "--blob=quic_steamstatic:@/etc/nfqws2/blobs/quic_initial_steamstatic_com.bin",
+      "--blob=quic_tencent:@/etc/nfqws2/blobs/quic_initial_tencent_com.bin",
+      "--blob=stun:@/etc/nfqws2/blobs/stun.bin",
+      "--blob=stun2:@/etc/nfqws2/blobs/stun2.bin",
+      "--blob=tls_4pda:@/etc/nfqws2/blobs/tls_clienthello_4pda_to.bin",
+      "--blob=tls_5ka:@/etc/nfqws2/blobs/tls_clienthello_5ka_ru.bin",
+      "--blob=tls_awswaf:@/etc/nfqws2/blobs/tls_clienthello_awswaf_com.bin",
+      "--blob=tls_google:@/etc/nfqws2/blobs/tls_clienthello_www_google_com.bin",
+      "--blob=tls_google2:@/etc/nfqws2/blobs/tls_clienthello_www_google_com_2.bin",
+      "--blob=tls_google3:@/etc/nfqws2/blobs/tls_clienthello_www_google_com_3.bin",
+      "--blob=tls_onetrust:@/etc/nfqws2/blobs/tls_clienthello_max_ru.bin",
+      "--blob=tls_sferum:@/etc/nfqws2/blobs/tls_clienthello_www_sferum_ru.bin",
+      "--blob=tls_sochi_park:@/etc/nfqws2/blobs/tls_clienthello_sochi_park.bin",
+      "--blob=tls_steam_chat:@/etc/nfqws2/blobs/tls_clienthello_steam_chat_com.bin",
+      "--blob=tls_steamstatic:@/etc/nfqws2/blobs/tls_clienthello_steamstatic_com.bin",
+      "--blob=tls_teamspeak:@/etc/nfqws2/blobs/tls_clienthello_teamspeak_com.bin",
+      "--lua-init=@/etc/nfqws2/lua/zapret-lib.lua",
+      "--lua-init=@/etc/nfqws2/lua/zapret-antidpi.lua"
+    ],
+    "main": [
+      "--filter-tcp=80,443",
+      "--payload=tls_client_hello",
+      "--lua-desync=fake:blob=stun:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+      "--lua-desync=fake:blob=tls_google:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+      "--lua-desync=multisplit",
+      "--payload=http_req",
+      "--lua-desync=fake:blob=tls_sferum:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+      "--lua-desync=multisplit"
+    ],
+    "quic": [
+      "--filter-udp=443",
+      "--payload=quic_initial",
+      "--lua-desync=fake:blob=quic_google2:repeats=2",
+      "--lua-desync=fake:blob=quic_google3:repeats=1",
+      "--lua-desync=udplen:increment=32:min=1200:max=1300"
+    ],
+    "udp": [
+      "--filter-udp=19294-19344,50000-50100",
+      "--filter-l7=discord,stun",
+      "--payload=discord_ip_discovery,stun",
+      "--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6"
+    ],
+    "ipset": [
+      "--ipset=/etc/nfqws2/lists/ipset.list",
+      "--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list"
+    ],
+    "extra": [
+      "--hostlist=/etc/nfqws2/lists/user.list",
+      "--hostlist-exclude=/etc/nfqws2/lists/exclude.list",
+      "--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list",
+      "--hostlist-auto=/etc/nfqws2/lists/auto.list",
+      "--hostlist-auto-debug=/var/log/nfqws2.log"
+    ],
+    "custom": [
+      [
+        "--name=Discord_Media",
+        "--filter-tcp=2053,2083,2087,2096,8443",
+        "--hostlist-domains=discord.media",
+        "--payload=tls_client_hello",
+        "--lua-desync=fake:blob=tls_google:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+        "--lua-desync=multisplit"
+      ],
+      [
+        "--name=YT_MEDIA_TCP",
+        "--filter-tcp=443",
+        "--hostlist-domains=googlevideo.com",
+        "--hostlist-exclude-domains=redirector.googlevideo.com",
+        "--payload=tls_client_hello",
+        "--lua-desync=multidisorder:pos=2,midsld"
+      ],
+      [
+        "--name=YT_TCP_ALT7",
+        "--filter-tcp=443",
+        "--hostlist-domains=youtube.com,youtubei.googleapis.com,youtube.googleapis.com,googlevideo.com,ytimg.com,yt3.ggpht.com,yt4.ggpht.com",
+        "--payload=tls_client_hello",
+        "--lua-desync=multisplit:pos=2,sld+2,midsld+2,endhost-3:seqovl=600:seqovl_pattern=tls_google3:ip_id=zero"
+      ],
+      [
+        "--name=Youtube",
+        "--filter-tcp=443",
+        "--hostlist=/etc/nfqws2/lists/google.list",
+        "--payload=tls_client_hello",
+        "--lua-desync=fake:blob=zero4:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:ip_id=zero:repeats=11",
+        "--lua-desync=fake:blob=tls_google3:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:ip_id=zero:repeats=6",
+        "--lua-desync=multisplit:pos=2,sld,sld+3,endhost-1:seqovl=600:seqovl_pattern=tls_google3:ip_id=zero"
+      ],
+      [
+        "--name=IP_TLS_8443",
+        "--filter-tcp=8443",
+        "--ipset=/etc/nfqws2/lists/ipset.list",
+        "--hostlist-exclude=/etc/nfqws2/lists/exclude.list",
+        "--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list",
+        "--payload=tls_client_hello",
+        "--lua-desync=fake:blob=stun:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+        "--lua-desync=fake:blob=tls_google:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+        "--lua-desync=multisplit",
+        "--payload=http_req",
+        "--lua-desync=fake:blob=tls_sferum:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:repeats=6",
+        "--lua-desync=multisplit"
+      ]
+    ],
+    "games": [
+      "--filter-tcp=1024-65535",
+      "--ipset=/etc/nfqws2/lists/ipset.list",
+      "--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list",
+      "--out-range=<n3",
+      "--payload=http_req",
+      "--lua-desync=fake:blob=tls_clienthello_www_sferum_ru:repeats=6:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up",
+      "--payload=tls_client_hello",
+      "--lua-desync=fake:blob=stun:repeats=6:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up",
+      "--lua-desync=fake:blob=tls_clienthello_www_google_com:repeats=6:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up",
+      "--payload=unknown",
+      "--lua-desync=fake:blob=stun:repeats=6:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:payload=~empty",
+      "--lua-desync=fake:blob=tls_clienthello_www_google_com:repeats=6:tcp_seq=1000:tcp_ack=-66000:tcp_ts_up:payload=~empty",
+      "--payload=known,unknown",
+      "--lua-desync=multisplit:payload=~empty",
+      "--new",
+      "--filter-udp=1024-65535",
+      "--ipset=/etc/nfqws2/lists/ipset.list",
+      "--ipset-exclude=/etc/nfqws2/lists/ipset_exclude.list",
+      "--out-range=<n2",
+      "--payload=quic_initial",
+      "--lua-desync=fake:blob=legacy_quic:repeats=10",
+      "--payload=discord_ip_discovery",
+      "--lua-desync=fake:blob=legacy_zero64:repeats=10",
+      "--payload=stun",
+      "--lua-desync=fake:blob=legacy_zero64:repeats=10",
+      "--payload=wireguard_initiation",
+      "--lua-desync=fake:blob=legacy_zero64:repeats=10",
+      "--payload=dht",
+      "--lua-desync=fake:blob=legacy_zero64:repeats=10",
+      "--payload=unknown",
+      "--lua-desync=fake:blob=quic_initial_4pda_to:repeats=10:payload=~empty"
+    ]
+  },
+  {
     "config": "simple-fake-alt3.conf",
     "source": "general (SIMPLE FAKE ALT3).bat",
     "main_source_index": 4,
