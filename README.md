@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.5**) — ядро меню
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.6**) — ядро меню
 - Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
@@ -411,6 +411,21 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.3.6
+
+- **Оптимизация рантайма и безопасности**:
+  - `hosts_checked_apply()` (`modules/hosts.sh`): параллельная HTTPS+SNI-проверка (пул из `6` воркеров) с сохранением исходного порядка результатов.
+  - `_rkn_apply_for_ver()` (`modules/lists.sh`): пропуск лишнего бэкапа конфига на flash, если привязка `rkn.list` уже присутствует и файл не менялся.
+  - `nfqws-menu.sh`: `_upd_fetch_release_tag_api()` и `upd_release_tag()` переведены на `http_client_probe` / `$HTTP_CLIENT` и `${tag#v}`; `_modules_stamp_ok()` читает `.version` через `IFS= read -r`; `_modules_reset()` передаёт ожидаемый хэш в `_modules_verify_file()` (вдвое меньше вызовов `awk`).
+  - Добавлены общий каталог `MENU_TMP_DIR` (`mktemp -d` + `menu_mktemp()`) и хелпер атомарного отката `restore_backup_file()`. Предсказуемые `/tmp/*$$` заменены на `mktemp` во всех модулях, ядре и `strategies/lists/as.sh`; откат объединён в `blobs.sh`, `hosts.sh`, `lists.sh`, `strategy.sh`.
+  - Убраны лишние пайпы и fork'и в `modules/tgws.sh` и `modules/dns.sh` (`while read`, `IFS='|' read`, `case`).
+- **UPX (перенос идеи из апстрима `f761f80`)**:
+  - `service_upx_compress()` (`modules/service.sh`): сохраняет вывод UPX в `/tmp/upx-menu.XXXXXX` без маскировки кода возврата, печатает сводку ошибок по файлам и оставляет лог при сбое (при успехе лог удаляется).
+- **Процессы, CI и тесты**:
+  - Добавлен единый скрипт [`scripts/sync-repo.py`](scripts/sync-repo.py) для синхронизации/валидации `MODULES_SUMS`, `MODULES_BUILD`, `SHA256SUMS`, `strategies/blobs/SHA256SUMS`, `profile-map.json`, `results.json` и `hosts` (`--check`).
+  - `.github/workflows/sha256sums.yml`: переведён на `python3 scripts/sync-repo.py`, добавлены `fetch-depth: 2` и фильтрация изменённых файлов для пропуска `apt-get install busybox shellcheck` и shell-тестов на чисто текстовых пушах.
+  - `tests/regression.sh`: скрыт лишний stdout в `reject hosts_existing_pairs`, добавлены тесты `restore_backup_file()`, `MENU_TMP_DIR`/`menu_mktemp()`, пропуска бэкапа в `_rkn_apply_for_ver()`, хелперов `tgws.sh` и проверки `MODULES_BUILD`.
 
 ### 0.3.5
 

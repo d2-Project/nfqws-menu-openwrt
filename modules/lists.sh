@@ -65,11 +65,9 @@ _ipset_apply() {
   if ! service_restart "$(nfqws_init_path "$ver")"; then
     error "Не удалось перезапустить NFQWS v$ver"
     if [ -n "$bak" ] && [ -f "$bak" ]; then
-      if cp -p "$bak" "${dest}.rb.$$" && mv -f "${dest}.rb.$$" "$dest"; then
+      if restore_backup_file "$bak" "$dest"; then
         warn "Восстановлен предыдущий $dest из $bak"
         service_restart "$(nfqws_init_path "$ver")" || true
-      else
-        rm -f "${dest}.rb.$$"
       fi
     fi
     return 1
@@ -80,7 +78,7 @@ update_ipset_list() {
   need_nfqws_installed || return
 
   local choice tmp
-  tmp="/tmp/nfqws-ipset-$$.txt"
+  tmp=$(menu_mktemp ipset) || return 1
 
   echo
   printf '%s\n' "${RED}${BOLD}${LBL_IPSET_WARN1}${NC}"
@@ -147,9 +145,10 @@ _rkn_apply_for_ver() {
   fi
 
   _RKN_CONF_CHANGED=0
+  LAST_BACKUP=""
   [ -s "$dest" ] || { error "Нет непустого $dest"; return 1; }
-  [ -f "$conf" ] && { backup_file "$conf" || return 1; conf_bak="${LAST_BACKUP:-}"; }
-  inject_rkn_into_mode_list "$ver" "$conf" 1 || return 1
+  inject_rkn_into_mode_list "$ver" "$conf" 0 || return 1
+  conf_bak="${LAST_BACKUP:-}"
   [ "${_RKN_CONF_CHANGED:-0}" -eq 1 ] && need_restart=1
 
   if [ "$need_restart" -eq 1 ]; then
@@ -158,11 +157,9 @@ _rkn_apply_for_ver() {
     else
       error "Не удалось перезапустить $init_script"
       if [ "${_RKN_CONF_CHANGED:-0}" -eq 1 ] && [ -n "$conf_bak" ] && [ -f "$conf_bak" ]; then
-        if cp -p "$conf_bak" "${conf}.rb.$$" && mv -f "${conf}.rb.$$" "$conf"; then
+        if restore_backup_file "$conf_bak" "$conf"; then
           warn "Восстановлен предыдущий $conf из $conf_bak"
           service_restart "$init_script" || true
-        else
-          rm -f "${conf}.rb.$$"
         fi
       fi
       return 1
@@ -176,7 +173,8 @@ update_rkn_list() {
   need_nfqws_installed || return
   pick_nfqws_ver 1 || return 0
 
-  local tmp="/tmp/nfqws-rkn-$$.txt"
+  local tmp
+  tmp=$(menu_mktemp rkn) || return 1
   local versions="$NFQWS_VER" ver check_dest skip_download=1 keep="" rc=0
   [ "$versions" != both ] || versions="1 2"
   _LIST_CLEAN_COUNT=0

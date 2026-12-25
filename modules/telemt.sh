@@ -84,7 +84,9 @@ install_luci_telemt() {
       core_fn="telemt_${TELEMT_OWRT_VER}_${sel_arch}.ipk"
     fi
     core_url="https://github.com/${TELEMT_OWRT_REPO}/releases/download/${TELEMT_OWRT_TAG}/${core_fn}"
-    dest_core="/tmp/nfqws-telemt-core-$$.${ext}"
+    dest_core=$(menu_mktemp telemt-core) || return 1
+    mv -f "$dest_core" "${dest_core}.${ext}" 2>/dev/null || true
+    dest_core="${dest_core}.${ext}"
 
     info "Скачивание ядра telemt (${core_fn})..."
     rm -f "$dest_core"
@@ -112,7 +114,9 @@ install_luci_telemt() {
     luci_fn="luci-app-telemt_${LUCI_TELEMT_VER}-r1_all.ipk"
   fi
   luci_url="https://github.com/${LUCI_TELEMT_REPO}/releases/download/${LUCI_TELEMT_VER}/${luci_fn}"
-  dest_luci="/tmp/nfqws-telemt-luci-$$.${ext}"
+  dest_luci=$(menu_mktemp telemt-luci) || return 1
+  mv -f "$dest_luci" "${dest_luci}.${ext}" 2>/dev/null || true
+  dest_luci="${dest_luci}.${ext}"
 
   info "Скачивание веб-интерфейса ${luci_fn}..."
   rm -f "$dest_luci"

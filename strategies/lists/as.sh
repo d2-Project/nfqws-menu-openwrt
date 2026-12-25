@@ -11,11 +11,14 @@ AS_BASE_URL="https://asn.web2core.workers.dev"
 DOWNLOAD_URL_Z2K="https://raw.githubusercontent.com/necronicle/z2k/refs/heads/z2k-enhanced/files/lists/tcp16_nets.txt"
 DOWNLOAD_URL_FLOWSEAL="https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt"
 
-SUB_IDX="/tmp/sub_as_index.$$.tmp"
-PROV_IDX="/tmp/prov_index.$$.tmp"
 if [ "${AS_LIB_ONLY:-0}" != 1 ]; then
-trap 'rm -f "$SUB_IDX" "$PROV_IDX" "${LISTS_DIR}"/*.tmp.$$ "${LISTS_DIR}"/*.new.$$ "${LISTS_DIR}"/*.part.$$ 2>/dev/null' EXIT
-trap 'exit 1' HUP INT TERM
+  SUB_IDX=$(mktemp /tmp/sub_as_index.XXXXXX) || exit 1
+  PROV_IDX=$(mktemp /tmp/prov_index.XXXXXX) || { rm -f "$SUB_IDX"; exit 1; }
+  trap 'rm -f "$SUB_IDX" "$PROV_IDX" "${LISTS_DIR}"/*.tmp.$$ "${LISTS_DIR}"/*.new.$$ "${LISTS_DIR}"/*.part.$$ 2>/dev/null' EXIT
+  trap 'exit 1' HUP INT TERM
+else
+  SUB_IDX=""
+  PROV_IDX=""
 fi
 
 update_conf_status() {

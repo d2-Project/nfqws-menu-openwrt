@@ -235,8 +235,14 @@ x86_64-unknown-linux-musl 4588192 1707600
 
 # Размер бинаря для цели; пусто — цели нет в таблице (показываем только архив).
 tg_ws_proxy_rs_bin_size() {
-  local size
-  size=$(printf '%s\n' "$TG_WS_PROXY_RS_BIN_SIZES" | awk -v t="$1" -v v="$2" '$1==t{print (v=="upx")?$3:$2}')
+  local t plain upx size=""
+  while read -r t plain upx; do
+    [ "$t" = "$1" ] || continue
+    if [ "$2" = "upx" ]; then size="$upx"; else size="$plain"; fi
+    break
+  done <<EOF
+$TG_WS_PROXY_RS_BIN_SIZES
+EOF
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$size"
 }
@@ -250,8 +256,14 @@ mipsel-unknown-linux-musl 2688 3248
 "
 
 tg_ws_proxy_rs_ram_size() {  # $1 = target, $2 = plain|upx
-  local size
-  size=$(printf '%s\n' "$TG_WS_PROXY_RS_RAM_SIZES" | awk -v t="$1" -v v="$2" '$1==t{print (v=="upx")?$3:$2}')
+  local t plain upx size=""
+  while read -r t plain upx; do
+    [ "$t" = "$1" ] || continue
+    if [ "$2" = "upx" ]; then size="$upx"; else size="$plain"; fi
+    break
+  done <<EOF
+$TG_WS_PROXY_RS_RAM_SIZES
+EOF
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$size"
 }
@@ -327,7 +339,8 @@ tg_ws_proxy_rs_choose_variant() {
 
 tg_ws_proxy_rs_install() {
   local url="https://raw.githubusercontent.com/${TG_WS_PROXY_RS_REPO}/main/install.sh"
-  local script="/tmp/nfqws-tgws-install.$$.sh" out rc upx_arg='' bin_size size_text esc
+  local script out rc upx_arg='' bin_size size_text esc
+  script=$(menu_mktemp tgws-install) || return 1
   tg_ws_proxy_rs_choose_variant || return 1
   [ "$TG_WS_PROXY_RS_UPX" = "1" ] && upx_arg='--upx'
   if ! download_sh_validated "$url" "$script" 20000; then
@@ -391,8 +404,12 @@ tg_ws_proxy_rs_measure_domains() {
       *"[OK ]"*) ;;
       *) continue ;;
     esac
-    dom=$(printf '%s' "$line" | sed -n 's/^ *kws2\.\([^ ]*\) .*/\1/p')
-    ms=$(printf '%s' "$line" | sed -n 's/.*\[OK \] *\([0-9][0-9]*\)ms.*/\1/p')
+    dom="${line#*kws2.}"
+    if [ "$dom" != "$line" ]; then dom="${dom%% *}"; else dom=""; fi
+    ms="${line#*"[OK ]"}"
+    ms="${ms#"${ms%%[! ]*}"}"
+    ms="${ms%%ms*}"
+    case "$ms" in ''|*[!0-9]*) ms="" ;; esac
     [ -n "$dom" ] && [ -n "$ms" ] && printf '%s %s\n' "$ms" "$dom"
   done | sort -n | awk '!seen[$2]++ { print $2 }'
 }
@@ -442,7 +459,12 @@ tg_ws_proxy_rs_probe() {
 
     probe_args="${EXTRA_ARGS:-}"
     if [ -n "${CF_DOMAIN:-}" ]; then
-      probe_args=$(printf '%s' "$probe_args" | sed 's/--default-domains//g' | tr -s ' ')
+      _pa=""
+      for _tok in $probe_args; do
+        [ "$_tok" = "--default-domains" ] && continue
+        _pa="${_pa:+$_pa }$_tok"
+      done
+      probe_args="$_pa"
     fi
 
     export TG_WS_CONNECT_TIMEOUT=2
@@ -538,10 +560,7 @@ tg_ws_proxy_rs_show_variants() {
 # Спрашивает, какой путь взять. Пишет индекс в TG_WS_PROXY_RS_PICK;
 # пустая строка означает «оставить как было».
 tg_ws_proxy_rs_ask_variant() {
-  local rows pick row verdict tries=0
-  # Список печатается в том же порядке, поэтому номер в ответе — это строка
-  # результатов, а не отдельная нумерация.
-  rows=$(printf '%s' "$TG_WS_PROXY_RS_RESULTS" | grep -v '^$')
+  local pick tries=0 r_idx r_ms r_verdict r_label found
   TG_WS_PROXY_RS_PICK=""
 
   while [ "$tries" -lt 3 ]; do
@@ -560,17 +579,20 @@ tg_ws_proxy_rs_ask_variant() {
       0) return 0 ;;
       *[!0-9]*) warn "Нужен номер из списка." ;;
       *)
-        row=$(printf '%s\n' "$rows" | awk -F'|' -v n="$pick" '$1 == n')
-        if [ -z "$row" ]; then
-          warn "Нет такого номера."
-        else
-          verdict=$(printf '%s' "$row" | cut -d'|' -f3)
-          if [ "$verdict" = "OK" ]; then
-            TG_WS_PROXY_RS_PICK=$(printf '%s' "$row" | cut -d'|' -f1)
+        found=0
+        while IFS='|' read -r r_idx r_ms r_verdict r_label; do
+          [ "$r_idx" = "$pick" ] || continue
+          found=1
+          if [ "$r_verdict" = "OK" ]; then
+            TG_WS_PROXY_RS_PICK="$r_idx"
             return 0
           fi
           warn "Этот путь не ответил — выберите другой."
-        fi
+          break
+        done <<EOF
+$TG_WS_PROXY_RS_RESULTS
+EOF
+        [ "$found" -eq 1 ] || warn "Нет такого номера."
         ;;
     esac
     tries=$((tries + 1))
@@ -581,14 +603,19 @@ tg_ws_proxy_rs_ask_variant() {
 # Отвечал ли вариант с такими параметрами: по нему решается, считать ли
 # оставленный конфиг проверенным.
 tg_ws_proxy_rs_variant_ok_for() {
-  local i row
-  i=1
+  local i=1 row v_dc v_args v_rest r_idx r_ms r_verdict r_label
   while :; do
     row=$(tg_ws_proxy_rs_variant "$i") || return 1
-    if [ "$(printf '%s' "$row" | cut -d'|' -f1)" = "$1" ] &&
-       [ "$(printf '%s' "$row" | cut -d'|' -f2)" = "$2" ]; then
-      printf '%s' "$TG_WS_PROXY_RS_RESULTS" | grep -q "^$i|.*|OK|"
-      return $?
+    IFS='|' read -r v_dc v_args v_rest <<EOF
+$row
+EOF
+    if [ "$v_dc" = "$1" ] && [ "$v_args" = "$2" ]; then
+      while IFS='|' read -r r_idx r_ms r_verdict r_label; do
+        [ "$r_idx" = "$i" ] && [ "$r_verdict" = "OK" ] && return 0
+      done <<EOF
+$TG_WS_PROXY_RS_RESULTS
+EOF
+      return 1
     fi
     i=$((i + 1))
   done
@@ -610,7 +637,13 @@ tg_ws_proxy_rs_tune() {
     warn "Если CF/workers режет провайдер: добавьте cloudflare.com и workers.dev"
     warn "в hostlist nfqws2 (или свой --cf-domain в Cloudflare, SSL Flexible)."
   else
-    best=$(printf '%s\n' "$domains" | tr '\n' ',' | sed 's/,$//')
+    local _d
+    best=""
+    while IFS= read -r _d; do
+      [ -n "$_d" ] && best="${best:+$best,}$_d"
+    done <<EOF
+$domains
+EOF
     info "CF-домены: $best"
   fi
 

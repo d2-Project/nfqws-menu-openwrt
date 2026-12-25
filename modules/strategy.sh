@@ -434,8 +434,7 @@ strategy_rollback() {
   [ -n "${STRATEGY_BACKUP:-}" ] || return 0
   local bak="$STRATEGY_BACKUP"
   STRATEGY_BACKUP=""
-  if ! cp -p "$bak" "$STRATEGY_TARGET.rollback.$$" ||
-     ! mv -f "$STRATEGY_TARGET.rollback.$$" "$STRATEGY_TARGET"; then
+  if ! restore_backup_file "$bak" "$STRATEGY_TARGET"; then
     error "Не удалось вернуть $STRATEGY_TARGET из $bak"
     return 1
   fi
@@ -753,12 +752,16 @@ fix_isp_interface() {
   fi
 }
 
+_STRATEGY_DL_TMP=""
+
 apply_strategy() {
   local rc=0
   STRATEGY_STAGE="$(nfqws_conf_path "$1").new.$$"
+  _STRATEGY_DL_TMP=$(menu_mktemp strategy) || { STRATEGY_STAGE=""; return 1; }
   prepare_strategy "$1" "$2" "$STRATEGY_STAGE" || rc=1
-  rm -f "$STRATEGY_STAGE" "$STRATEGY_STAGE.tmp.$$" "/tmp/nfqws-strategy-$$.conf"
+  rm -f "$STRATEGY_STAGE" "$STRATEGY_STAGE.tmp.$$" "$_STRATEGY_DL_TMP"
   STRATEGY_STAGE=""
+  _STRATEGY_DL_TMP=""
   return "$rc"
 }
 
@@ -794,7 +797,8 @@ prepare_strategy() {
 
   info "Скачивание стратегии: $conf_name"
   info "URL: $conf_path"
-  tmp="/tmp/nfqws-strategy-$$.conf"
+  tmp="${_STRATEGY_DL_TMP:-}"
+  [ -n "$tmp" ] || tmp=$(menu_mktemp strategy) || return 1
   saved_v6=$(_conf_get_kv "$conf_dest" IPV6_ENABLED)
   rm -f "$tmp"
   if ! download_file "$conf_path" "$tmp"; then
@@ -1054,7 +1058,8 @@ EOF
 list_repo_blobs() {
   # 1) strategies/blobs/SHA256SUMS  2) GitHub API  3) встроенный fallback
   local cache="/tmp/nfqws-repo-blobs.list"
-  local cache_tmp="/tmp/nfqws-repo-blobs-$$.tmp"
+  local cache_tmp
+  cache_tmp=$(menu_mktemp repo-blobs) || return 1
   local list
 
   if _cache_is_fresh "$cache" 3600; then

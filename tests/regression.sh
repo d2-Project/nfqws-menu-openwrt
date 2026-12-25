@@ -466,7 +466,7 @@ echo 'v0.3.5 regression checks (A1-A4, C2, C4-C6)'
 )
 (
   printf 'before\n%s\n192.0.2.1\ta.example\n' "$HOSTS_MARK_BEGIN" > "$CONF_BASE_DIR/hosts"
-  reject hosts_existing_pairs
+  reject hosts_existing_pairs >/dev/null
 )
 (
   for spec in '1:strategies/nfqws1/alt.conf' '2:strategies/nfqws2/circular.conf' '2:strategies/nfqws2/general.conf'; do
@@ -496,4 +496,69 @@ echo 'v0.3.5 regression checks (A1-A4, C2, C4-C6)'
   set -- "$dst".mode.* "$dst".rkn.*
   [ ! -e "$1" ] && [ ! -e "$2" ]
 )
+
+echo 'Optimization helpers (restore_backup_file, MENU_TMP_DIR, _rkn_apply_for_ver, tgws, modules manifest)'
+(
+  echo v1 > "$sandbox/rb.txt"
+  backup_file "$sandbox/rb.txt"
+  bak="$LAST_BACKUP"
+  echo v2 > "$sandbox/rb.txt"
+  restore_backup_file "$bak" "$sandbox/rb.txt"
+  [ "$(cat "$sandbox/rb.txt")" = v1 ]
+  cp() { return 1; }
+  reject restore_backup_file "$bak" "$sandbox/rb.txt"
+  set -- "$sandbox/rb.txt".rb.*
+  [ ! -e "$1" ]
+)
+(
+  ensure_single_instance
+  [ -n "$MENU_TMP_DIR" ] && [ -d "$MENU_TMP_DIR" ]
+  tmp_in=$(menu_mktemp probe)
+  [ -f "$tmp_in" ]
+  case "$tmp_in" in "$MENU_TMP_DIR"/*) ;; *) fail "menu_mktemp outside MENU_TMP_DIR: $tmp_in" ;; esac
+  old_dir="$MENU_TMP_DIR"
+  upd_cleanup
+  [ ! -e "$old_dir" ]
+)
+(
+  rkn_dir=$(nfqws_lists_dir 2)
+  mkdir -p "$rkn_dir"
+  echo "example.com" > "$rkn_dir/rkn.list"
+  c2=$(nfqws_conf_path 2)
+  rm -f "$c2".bak.*
+  printf 'MODE_LIST="--hostlist=%s/user.list %s"\n' "$rkn_dir" "$(rkn_hostlist_arg 2)" > "$c2"
+  _rkn_apply_for_ver 2 unused 0 1 >/dev/null
+  set -- "$c2".bak.*
+  [ ! -e "$1" ]
+)
+(
+  [ "$(tg_ws_proxy_rs_bin_size aarch64-unknown-linux-musl plain)" = 3846224 ]
+  [ "$(tg_ws_proxy_rs_bin_size mipsel-unknown-linux-musl upx)" = 1471168 ]
+  [ "$(tg_ws_proxy_rs_ram_size mipsel-unknown-linux-musl plain)" = 2688 ]
+  [ "$(tg_ws_proxy_rs_ram_size mipsel-unknown-linux-musl upx)" = 3248 ]
+  TG_WS_PROXY_RS_RESULTS=$(printf '1|120|OK|one\n2||FAIL|two\n')
+  TG_WS_PROXY_RS_BEST_IDX=1
+  tg_ws_proxy_rs_ask_variant <<EOF >/dev/null
+1
+EOF
+  [ "$TG_WS_PROXY_RS_PICK" = 1 ]
+  row1=$(tg_ws_proxy_rs_variant 1)
+  dc1=${row1%%|*}
+  rest1=${row1#*|}
+  args1=${rest1%%|*}
+  tg_ws_proxy_rs_variant_ok_for "$dc1" "$args1"
+  reject tg_ws_proxy_rs_variant_ok_for bad-dc bad-args
+)
+if have_sha256; then
+  (
+    actual_sums=$(
+      for f in modules/*.sh; do
+        name="${f#modules/}"; name="${name%.sh}"
+        printf '%s %s\n' "$name" "$(file_sha256 "$f")"
+      done | LC_ALL=C sort
+    )
+    actual_build=$(printf '%s\n' "$actual_sums" | sha256sum | cut -c1-16)
+    [ "$actual_build" = "$MODULES_BUILD" ]
+  )
+fi
 echo 'OK'

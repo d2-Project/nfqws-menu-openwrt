@@ -78,7 +78,7 @@ host_entries_apply() (
   backup_file "$hosts" && mv -f "$tx_stage" "$hosts" || return 1
   if ! reload_dns_service; then
     if [ -n "$LAST_BACKUP" ]; then
-      if ! cp -p "$LAST_BACKUP" "$tx_stage" || ! mv -f "$tx_stage" "$hosts" || ! reload_dns_service; then
+      if ! restore_backup_file "$LAST_BACKUP" "$hosts" || ! reload_dns_service; then
         error "Проверьте $hosts"
       fi
     else
@@ -115,16 +115,41 @@ hosts_checked_apply() (
   fi
   : > "$tx_hosts_dir/valid" || return 1
   failed=0
+  idx=0
+  running=0
+  pids=""
+  max_jobs=6
   info "Проверка HTTPS с именем сервера (SNI)..."
   while IFS="$(printf '\t')" read -r ip domain; do
     [ -n "$ip" ] && [ -n "$domain" ] || continue
-    if hosts_https_ok "$ip" "$domain"; then
-      printf '%s\t%s\n' "$ip" "$domain" >> "$tx_hosts_dir/valid" || return 1
-    else
-      warn "Нет ответа HTTPS от $domain ($ip)"
-      failed=$((failed+1))
+    idx=$((idx + 1))
+    (
+      if hosts_https_ok "$ip" "$domain"; then
+        printf '%s\t%s\n' "$ip" "$domain" > "$tx_hosts_dir/ok.$idx"
+      else
+        printf '%s\t%s\n' "$ip" "$domain" > "$tx_hosts_dir/fail.$idx"
+      fi
+    ) &
+    pids="$pids $!"
+    running=$((running + 1))
+    if [ "$running" -ge "$max_jobs" ]; then
+      for pid in $pids; do wait "$pid" 2>/dev/null || true; done
+      pids=""
+      running=0
     fi
   done < "$tx_hosts_dir/input"
+  for pid in $pids; do wait "$pid" 2>/dev/null || true; done
+  i=1
+  while [ "$i" -le "$idx" ]; do
+    if [ -f "$tx_hosts_dir/ok.$i" ]; then
+      cat "$tx_hosts_dir/ok.$i" >> "$tx_hosts_dir/valid" || return 1
+    elif [ -f "$tx_hosts_dir/fail.$i" ]; then
+      IFS="$(printf '\t')" read -r ip domain < "$tx_hosts_dir/fail.$i"
+      warn "Нет ответа HTTPS от $domain ($ip)"
+      failed=$((failed + 1))
+    fi
+    i=$((i + 1))
+  done
   if [ "$action" = cleanup ]; then
     [ "$failed" -gt 0 ] || { info "Удалять нечего."; return 0; }
     confirm_no "Удалить недоступные записи ($failed шт.) из блока меню?" || return 0
@@ -142,9 +167,10 @@ hosts_checked_apply() (
 
 menu_update_hosts() {
   local hosts_url="${RAW_BASE}/hosts"
-  local tmp="/tmp/nfqws-hosts-$$.txt"
-  local sec_file="/tmp/nfqws-hosts-sec-$$.txt"
+  local tmp sec_file
   local raw_choices c choices
+  tmp=$(menu_mktemp hosts) || return 1
+  sec_file=$(menu_mktemp hosts-sec) || { rm -f "$tmp"; return 1; }
 
   info "Загрузка hosts..."
   if ! download_file "$hosts_url" "$tmp"; then
@@ -256,7 +282,8 @@ EOF
   fi
 
   # Нормализуем выбор: запятые/пробелы → список номеров
-  local selected_all=0 sel_file="/tmp/nfqws-hosts-sel-$$.txt" nums=" " idx_s=1 sec
+  local selected_all=0 sel_file nums=" " idx_s=1 sec
+  sel_file=$(menu_mktemp hosts-sel) || { rm -f "$tmp" "$sec_file"; return 1; }
   choices=$(printf '%s' "$raw_choices" | tr ',;' '  ')
 
   for c in $choices; do
@@ -290,7 +317,8 @@ EOF
     return 0
   fi
 
-  local pairs_uniq="/tmp/nfqws-hosts-uniq-$$.txt"
+  local pairs_uniq
+  pairs_uniq=$(menu_mktemp hosts-uniq) || { rm -f "$tmp" "$sec_file" "$sel_file"; return 1; }
   # 1 проход awk по всему файлу hosts для всех выбранных секций (с валидацией и дедупликацией)
   awk '
     FNR == NR { want[$0] = 1; next }

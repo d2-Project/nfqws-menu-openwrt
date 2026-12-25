@@ -13,7 +13,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.3.5"
+SCRIPT_VERSION="0.3.6"
 
 RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
 
@@ -917,7 +917,7 @@ blob_expected_sha256() {
 run_remote_sh() {
   local url="$1" min_bytes="${2:-8000}" tmp rc=0 ver="" h="" sz=""
   shift 2 2>/dev/null || shift $#
-  tmp="/tmp/nfqws-remote-$$.sh"
+  tmp=$(menu_mktemp remote) || return 1
   # anti-cache: raw.githubusercontent.com иногда отдаёт старый main
   case "$url" in
     *raw.githubusercontent.com/*)
@@ -987,22 +987,22 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="e7fb86acd95a95fd"
+MODULES_BUILD="61342b3e19973ca0"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
 awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
-blobs 115fed8077ecdc86f64c983977db7c4816baca247f2a0f006f29c5e60eb40bb3
-dns edb48d71369cedd094af1320246dba2001a06c17a305dad57fe73844f5e58e98
+blobs 8126669c6cc60e2685c33b9af57a8ee5633552df88a715df4e3f436cc67fed59
+dns a79fc161645da578c23d5355d687374d5224df6aefaa32b8f3055f44670f750a
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
-hosts 5b7269545e5b32da15951bdcc1b68cd9abf61b187ef99c413fa4f002c4382946
-install 02cb11ba5cef414399914b939b7db11a1ffb560dcbcb1ee6671d21db8c88b153
-lists 3353a19b9b924f9ce502cfb7a883063c58d01efa685d615801fbe1aa7c5a0e91
+hosts 2debdf461f5ebc294a3f2bf2e7c18b7430006def9c690bd055e6d6237ffd5f48
+install 7a006a37583c62050641c79e4a017b43e80668aabafbaf7451048313bec2e8f8
+lists 2a8fe802e146b5647897b890de8ba418c01359f9df29b8b0e3d5fe56a1994571
 magitrickle ee7f35e227819b4632c97d90b06d7b1dfd8947cb83a18a78ad18bd16fd5464fb
-service ba5b54852e42576cbab598ae5392d1011046f818d493f861e5d8bb7985e2bedd
-strategy 3dabee004109e75ccde5bbd714c82103195d0e1dbb6d40b14ca28bb96e319665
-telemt 34db2ac8858370c1bd09658553ec5358c84750dfd0c84db6b2dbc0e6a9d10764
-tgws 311d41db8692658f6b2326a9824925bb4596ad9ad9ee3818be3fe4a47f6570c4
+service 4ece2bfa95e2b9809899ad5056591eb8d201f0dc0f17e2464e6f61f35c86a198
+strategy 1114b694551290a0e0f18c8f944e27e50cae9836da6ecedca5f3357f650d86ae
+telemt 385be94c57028f785e4d6deb05cd52150ff2e45b9d95e33147423c77cb74a7da
+tgws 30277b87409994f0457a920a60293e836234cabf7d3b6997a0c2787bface572f
 "
 
 # Зависимости модуля: что должно быть подключено до него.
@@ -1016,12 +1016,14 @@ module_deps() {
 _MODULES_RESET_DONE=0
 
 _modules_stamp_ok() {
-  [ -f "${MODULES_DIR}/.version" ] &&
-    [ "$(cat "${MODULES_DIR}/.version" 2>/dev/null)" = "$MODULES_BUILD" ]
+  local cur=""
+  [ -f "${MODULES_DIR}/.version" ] || return 1
+  IFS= read -r cur < "${MODULES_DIR}/.version" || return 1
+  [ "$cur" = "$MODULES_BUILD" ]
 }
 
 _modules_reset() {
-  local f name
+  local f name want
   mkdir -p "$MODULES_DIR" 2>/dev/null || return 1
   if ! have_sha256; then
     rm -f "${MODULES_DIR}"/*.sh 2>/dev/null || true
@@ -1029,8 +1031,8 @@ _modules_reset() {
     for f in "${MODULES_DIR}"/*.sh; do
       [ -e "$f" ] || continue
       name="${f##*/}"; name="${name%.sh}"
-      if [ -z "$(_modules_expected_sha256 "$name" 2>/dev/null || true)" ] || \
-         ! _modules_verify_file "$name" "$f"; then
+      want=$(_modules_expected_sha256 "$name" 2>/dev/null || true)
+      if [ -z "$want" ] || ! _modules_verify_file "$name" "$f" "$want"; then
         rm -f "$f" 2>/dev/null || true
       fi
     done
@@ -1051,9 +1053,9 @@ _modules_expected_sha256() {   # $1 = имя модуля
 
 # Сверка файла с таблицей из ядра. Нет sha256sum на прошивке — доверяем
 # файлу (иначе меню не запустится вовсе); есть — требуем совпадения.
-_modules_verify_file() {   # $1 = имя, $2 = путь
+_modules_verify_file() {   # $1 = имя, $2 = путь, [$3 = ожидаемый sha256]
   local want got
-  want=$(_modules_expected_sha256 "$1" 2>/dev/null || true)
+  want="${3:-$(_modules_expected_sha256 "$1" 2>/dev/null || true)}"
   [ -n "$want" ] || return 0
   got=$(file_sha256 "$2" 2>/dev/null || true)
   [ -n "$got" ] || return 0
@@ -1198,11 +1200,12 @@ ensure_openwrt_feed_key() {
     info "Ключ фида $feed установлен: $pem"
     return 0
   fi
-  local key_file="/tmp/nfqws-feed.pub.$$" rc=0
+  local key_file rc=0
   if ! command -v opkg-key >/dev/null 2>&1; then
     error "opkg-key не найден — установка подписанных пакетов OpenWrt невозможна."
     return 1
   fi
+  key_file=$(menu_mktemp feedpub) || return 1
   if ! download_file "https://nfqws.github.io/$feed/openwrt/$feed.pub" "$key_file"; then
     rm -f "$key_file"
     error "Не удалось скачать GPG-ключ фида $feed."
@@ -1258,6 +1261,26 @@ replace_file() {
   rm -f "$stage"
   error "Ошибка записи $dest"
   return 1
+}
+
+restore_backup_file() {
+  local bak="$1" dest="$2" stage="${2}.rb.$$"
+  [ -n "$bak" ] && [ -f "$bak" ] || return 1
+  if cp -p "$bak" "$stage" && mv -f "$stage" "$dest"; then
+    return 0
+  fi
+  rm -f "$stage"
+  return 1
+}
+
+MENU_TMP_DIR=""
+menu_mktemp() {
+  local prefix="${1:-tmp}"
+  if [ -n "${MENU_TMP_DIR:-}" ] && [ -d "$MENU_TMP_DIR" ]; then
+    mktemp "${MENU_TMP_DIR}/${prefix}.XXXXXX"
+  else
+    mktemp "/tmp/nfqws-${prefix}.XXXXXX"
+  fi
 }
 
 # Атомарная sed-фильтрация файла (защита от усечения при сбое записи)
@@ -2284,14 +2307,15 @@ menu_script_target() {
 }
 
 update_self() {
-  local dest tmp="/tmp/nfqws-menu-update-$$.sh"
+  local dest tmp
   dest=$(menu_script_target)
+  tmp=$(menu_mktemp update) || return 1
   local remote_ver url
 
   info "Скачивание nfqws-menu.sh ..."
-  rm -f "$tmp"
   url="${RAW_BASE}/nfqws-menu.sh"
   if ! download_file "$url" "$tmp" sh min=50000 connect=5 timeout=40; then
+    rm -f "$tmp"
     error "Не удалось скачать целый скрипт ни с одного источника"
     return 1
   fi
@@ -2557,8 +2581,9 @@ upd_menu_version() {
 # Извлечь тег из GitHub Releases API (работает и с curl, и через _http_get_stdout/wget).
 _upd_fetch_release_tag_api() {   # $1 = api_url
   local alt json tag
+  http_client_probe >/dev/null 2>&1 || return 1
   for alt in $(github_alt_urls "$1"); do
-    if command -v curl >/dev/null 2>&1; then
+    if [ "$HTTP_CLIENT" = "curl" ]; then
       json=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' "$alt" 2>/dev/null) || json=""
     else
       json=$(_http_get_stdout "$alt" 2>/dev/null) || json=""
@@ -2566,7 +2591,7 @@ _upd_fetch_release_tag_api() {   # $1 = api_url
     [ -n "$json" ] || continue
     tag=$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
     [ -n "$tag" ] || continue
-    printf '%s' "$tag" | sed 's/^v//'
+    printf '%s' "${tag#v}"
     return 0
   done
   return 1
@@ -2576,11 +2601,12 @@ _upd_fetch_release_tag_api() {   # $1 = api_url
 # либо fallback на API releases/latest через зеркала (в т.ч. для систем без curl).
 upd_release_tag() {   # $1 = owner/repo
   local repo="$1" loc
-  if command -v curl >/dev/null 2>&1; then
+  if http_client_probe >/dev/null 2>&1 && [ "$HTTP_CLIENT" = "curl" ]; then
     loc=$(curl -sS -m 8 -o /dev/null -w '%{redirect_url}' "https://github.com/${repo}/releases/latest" 2>/dev/null) || loc=""
     case "$loc" in
       */releases/tag/*)
-        printf '%s' "${loc##*/releases/tag/}" | sed 's/^v//'
+        loc="${loc##*/releases/tag/}"
+        printf '%s' "${loc#v}"
         return 0
         ;;
     esac
@@ -2712,6 +2738,7 @@ ensure_single_instance() {
     return 1
   fi
   MENU_PID=$$
+  MENU_TMP_DIR=$(mktemp -d /tmp/nfqws-menu.XXXXXX 2>/dev/null) || MENU_TMP_DIR=""
   trap 'upd_cleanup' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -2736,6 +2763,10 @@ upd_cleanup() {
   if [ "$(cat "$MENU_PIDFILE.lock/pid" 2>/dev/null)" = "$$" ]; then
     rm -f "$MENU_PIDFILE" "$MENU_PIDFILE.lock/pid"
     rmdir "$MENU_PIDFILE.lock" 2>/dev/null || true
+  fi
+  if [ -n "${MENU_TMP_DIR:-}" ]; then
+    rm -rf "$MENU_TMP_DIR" 2>/dev/null || true
+    MENU_TMP_DIR=""
   fi
   rm -f /tmp/nfqws-*."$$" /tmp/nfqws-*-"$$" /tmp/nfqws-*."$$".* /tmp/nfqws-*-"$$".* 2>/dev/null || true
   return 0

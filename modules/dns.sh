@@ -265,9 +265,10 @@ owrt_doh_add() {
       esac
       ;;
     *)
-      if [ "$(printf '%s' "$host" | tr -cd '.' | wc -c)" = "3" ]; then
-        bootstrap="$host"
-      fi
+      case "$host" in
+        *.*.*.*.*) ;;
+        *.*.*.*) bootstrap="$host" ;;
+      esac
       ;;
   esac
 
@@ -345,7 +346,8 @@ _fetch_geohide_domains() {
     awk '!/^[[:space:]]*(#|$)/ { print $1 }' "${cache_dir}/domains_geohide"
     return 0
   fi
-  local tmp="/tmp/nfqws-domains-geohide-$$.txt"
+  local tmp
+  tmp=$(menu_mktemp geohide) || return 1
   if download_file "${RAW_BASE}/domains_geohide" "$tmp"; then
     mkdir -p "$cache_dir" 2>/dev/null || true
     cp -f "$tmp" "${cache_dir}/domains_geohide" 2>/dev/null || true
@@ -358,7 +360,9 @@ _fetch_geohide_domains() {
 }
 
 owrt_bind_domains_to_port() {
-  local doms="$1" port="$2" count=0 rtmp="/tmp/nfqws-uci-routes-$$.txt" ctmp="/tmp/nfqws-uci-batch-$$.txt"
+  local doms="$1" port="$2" count=0 rtmp ctmp
+  rtmp=$(menu_mktemp uci-routes) || return 1
+  ctmp=$(menu_mktemp uci-batch) || { rm -f "$rtmp"; return 1; }
   [ -n "$doms" ] && [ -n "$port" ] || return 1
   owrt_dns_routes > "$rtmp" || { rm -f "$rtmp"; return 1; }
   count=$(printf '%s\n' "$doms" | tr '[:space:]' '\n' | awk -F'|' -v port="$port" -v cmdf="$ctmp" '
@@ -478,7 +482,11 @@ owrt_bind_domain_menu() {
     8)
       ask "Домены через запятую или пробел (напр. example.com,cdn.example.com): "
       read_menu doms || return 0
-      doms=$(echo "$doms" | tr ',;' '  ')
+      local old_ifs="$IFS" d _dl=""
+      IFS=',; 	'
+      for d in $doms; do [ -n "$d" ] && _dl="${_dl:+$_dl }$d"; done
+      IFS="$old_ifs"
+      doms="$_dl"
       [ -z "$doms" ] && return 0
       ;;
     *)
@@ -675,7 +683,11 @@ EOF
   read_menu raw_choices || return 0
   [ -z "$raw_choices" ] || [ "$raw_choices" = "0" ] && return
 
-  for choice in $(echo "$raw_choices" | tr ',;' '  '); do
+  local old_ifs="$IFS" _norm_choices=""
+  IFS=',; 	'
+  for choice in $raw_choices; do [ -n "$choice" ] && _norm_choices="${_norm_choices:+$_norm_choices }$choice"; done
+  IFS="$old_ifs"
+  for choice in $_norm_choices; do
     case "$choice" in
       0) return 0 ;;
       32)
@@ -797,7 +809,8 @@ ensure_port_in_var() {
 load_dot_doh_strategy() {
   local ver="$1" dest="$2"
   local url="${RAW_BASE}/strategies/dns_filter_nfqws${ver}"
-  local tmp="/tmp/nfqws-dnsfilter${ver}.$$"
+  local tmp
+  tmp=$(menu_mktemp "dnsfilter${ver}") || return 1
 
   rm -f "$tmp"
   if download_file "$url" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
@@ -825,7 +838,8 @@ load_dot_doh_strategy() {
 # Вставить содержимое strat_tmp в NFQWS_ARGS_CUSTOM конфига conf (1 проход awk)
 inject_custom_strategy() {
   local conf="$1" strat_tmp="$2"
-  local tmp="/tmp/nfqws-conf-dot-$$.tmp" rc=0
+  local tmp rc=0
+  tmp=$(menu_mktemp conf-dot) || return 1
   [ -r "$conf" ] && [ -r "$strat_tmp" ] || return 1
   awk '
     function count_ch(s, ch,   n, c, i) {
@@ -947,7 +961,7 @@ apply_dot_doh_for_ver() {
 prepare_dot_doh() {
   local ver="$1" conf="$2" strat_tmp
 
-  strat_tmp="/tmp/nfqws${ver}-dot-$$.txt"
+  strat_tmp=$(menu_mktemp "nfqws${ver}-dot") || return 1
   load_dot_doh_strategy "$ver" "$strat_tmp" || {
     rm -f "$strat_tmp"
     return 1

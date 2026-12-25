@@ -96,9 +96,12 @@ parse_fake_blobs() {
   ' "$conf"
 }
 
+_FB_MAP="" _FB_LIST="" _FB_CAND="" _FB_LOCAL="" _FB_REPO="" _FB_EDIT=""
+
 _fb_tmp_cleanup() {
-  rm -f "/tmp/nfqws-fakeblob-map-$$" "/tmp/nfqws-fakeblob-list-$$" "/tmp/nfqws-blob-cands-$$" \
-        "/tmp/nfqws-local-blobs-$$" "/tmp/nfqws-repo-blobs-$$" "/tmp/nfqws-fakeblob-edit-$$.conf" 2>/dev/null || true
+  rm -f "${_FB_MAP:-}" "${_FB_LIST:-}" "${_FB_CAND:-}" \
+        "${_FB_LOCAL:-}" "${_FB_REPO:-}" "${_FB_EDIT:-}" 2>/dev/null || true
+  _FB_MAP="" _FB_LIST="" _FB_CAND="" _FB_LOCAL="" _FB_REPO="" _FB_EDIT=""
 }
 
 unique_repo_blobs() {
@@ -122,9 +125,13 @@ menu_change_fake_blob() {
     return 0
   fi
 
-  map_file="/tmp/nfqws-fakeblob-map-$$"
-  list_file="/tmp/nfqws-fakeblob-list-$$"
-  cand_file="/tmp/nfqws-blob-cands-$$"
+  map_file=$(menu_mktemp fb-map) || return 1
+  list_file=$(menu_mktemp fb-list) || { rm -f "$map_file"; return 1; }
+  cand_file=$(menu_mktemp fb-cands) || { rm -f "$map_file" "$list_file"; return 1; }
+  _FB_MAP="$map_file" _FB_LIST="$list_file" _FB_CAND="$cand_file"
+  _FB_LOCAL=$(menu_mktemp fb-local) || { _fb_tmp_cleanup; return 1; }
+  _FB_REPO=$(menu_mktemp fb-repo) || { _fb_tmp_cleanup; return 1; }
+  _FB_EDIT=$(menu_mktemp fb-edit) || { _fb_tmp_cleanup; return 1; }
   echo
   info "Анализ конфига: $conf"
   if ! parse_fake_blobs "$conf" "$map_file" "$list_file"; then
@@ -184,14 +191,14 @@ menu_change_fake_blob() {
       [ -f "$b" ] || continue
       printf '%s\n' "${b##*/}"
     done
-  fi | sort -u > "/tmp/nfqws-local-blobs-$$"
+  fi | sort -u > "$_FB_LOCAL"
 
   # Keep old raw filenames available to configs. Offer one remote name per digest.
-  list_repo_blobs | unique_repo_blobs > "/tmp/nfqws-repo-blobs-$$"
+  list_repo_blobs | unique_repo_blobs > "$_FB_REPO"
 
   {
-    cat "/tmp/nfqws-local-blobs-$$" 2>/dev/null
-    cat "/tmp/nfqws-repo-blobs-$$" 2>/dev/null
+    cat "$_FB_LOCAL" 2>/dev/null
+    cat "$_FB_REPO" 2>/dev/null
   } | awk '!a[$0]++' > "$cand_file"
 
   i=1
@@ -259,7 +266,7 @@ menu_change_fake_blob() {
   fi
 
 
-  local tmp="/tmp/nfqws-fakeblob-edit-$$.conf"
+  local tmp="$_FB_EDIT"
   if grep -qE -- "--blob=${sel_name}:" "$conf"; then
     awk -v key="--blob=${sel_name}:" -v rep="--blob=${sel_name}:@${new_path}" '
       {
@@ -304,12 +311,10 @@ menu_change_fake_blob() {
     else
       warn "Не удалось перезапустить сервис nfqws${NFQWS_VER}."
       if [ -n "$conf_bak" ] && [ -f "$conf_bak" ]; then
-        local restore_stage="${conf}.restore.$$"
-        if cp -p "$conf_bak" "$restore_stage" && mv -f "$restore_stage" "$conf"; then
+        if restore_backup_file "$conf_bak" "$conf"; then
           warn "Конфиг $conf восстановлен из бэкапа."
           service_restart "$(nfqws_init_path "$NFQWS_VER")" || warn "Не удалось перезапустить сервис после отката."
         else
-          rm -f "$restore_stage"
           error "Не удалось восстановить $conf из $conf_bak"
         fi
       fi

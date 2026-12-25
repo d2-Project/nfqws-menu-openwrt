@@ -250,7 +250,9 @@ install_package_direct() {
   [ "$pkg" = "nfqws-keenetic-web" ] && min_sz=10000
 
   fn="${pkg}_${ver#v}_all_openwrt.${ext}"
-  dest="/tmp/nfqws-pkg-${pkg}-$$.${ext}"
+  dest=$(menu_mktemp "pkg-${pkg}") || return 1
+  mv -f "$dest" "${dest}.${ext}" 2>/dev/null || true
+  dest="${dest}.${ext}"
   rm -f "$dest"
 
   info "Скачивание пакета ${fn}..."

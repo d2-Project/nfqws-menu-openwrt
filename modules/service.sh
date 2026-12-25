@@ -91,7 +91,8 @@ remove_nfqws_pkg() {
 # ---------------------------------------------------------------------------
 # opkg/apk без простыни вывода (при ошибке печатается хвост лога).
 _opkg_quiet() {
-  local log="/tmp/nfqws-opkg-quiet.$$.log" rc=0
+  local log rc=0
+  log=$(menu_mktemp opkg-quiet) || return 1
   if "$@" >"$log" 2>&1; then
     rm -f "$log"
     return 0
@@ -188,7 +189,8 @@ upx_resume() {
 service_upx_compress() {
   echo
   info "$LBL_S1"
-  local targets="" b init_upx stop_svc=0 runnable=""
+  local targets="" b init_upx stop_svc=0 runnable="" log="" log_one="" n_err=0 failed_n=0
+  local err_re='Exception|FAILED|error:|NotCompressible|CantPack|UnknownExecutable|IOException'
   UPX_STOPPED=""
   for b in /usr/bin/nfqws /usr/bin/nfqws2 /usr/bin/tg-ws-proxy-rs /usr/bin/dpi-detector /usr/bin/telemt /usr/bin/magitrickle /usr/sbin/magitrickle /usr/bin/awg; do
     if [ -f "$b" ] && [ ! -L "$b" ] && [ -x "$b" ]; then
@@ -248,11 +250,43 @@ service_upx_compress() {
   if [ -z "$runnable" ]; then
     warn "Сжимать нечего: все кандидаты — запущенные сервисы."
   else
+    log=$(mktemp /tmp/upx-menu.XXXXXX 2>/dev/null) || log=""
+    log_one=$(menu_mktemp upx-one 2>/dev/null) || log_one=""
+    [ -z "$log" ] || : > "$log"
     info "Сжатие (может занять несколько минут)..."
     for b in $runnable; do
       info "UPX: $b"
-      upx --lzma --best "$b" || warn "UPX не сжал $b (не критично)."
+      if [ -n "$log_one" ]; then
+        if upx --lzma --best "$b" > "$log_one" 2>&1; then
+          cat "$log_one"
+        else
+          cat "$log_one"
+          warn "UPX не сжал $b (не критично)."
+          failed_n=$((failed_n + 1))
+        fi
+        [ -z "$log" ] || cat "$log_one" >> "$log"
+      elif ! upx --lzma --best "$b"; then
+        warn "UPX не сжал $b (не критично)."
+        failed_n=$((failed_n + 1))
+      fi
     done
+    [ -z "$log_one" ] || rm -f "$log_one"
+    if [ -n "$log" ]; then
+      n_err=$(grep -cE "$err_re" "$log" 2>/dev/null || true)
+      case "$n_err" in ''|*[!0-9]*) n_err=0 ;; esac
+      if [ "$n_err" -gt 0 ] || [ "$failed_n" -gt 0 ]; then
+        echo
+        if [ "$n_err" -gt 0 ]; then
+          warn "Файлы с ошибками UPX ($n_err):"
+          grep -E "$err_re" "$log" 2>/dev/null | sed 's/^/  /' || true
+        else
+          warn "UPX завершился с ошибкой на $failed_n файл(ах)."
+        fi
+        info "Полный лог: $log"
+      else
+        rm -f "$log" 2>/dev/null || true
+      fi
+    fi
   fi
 
   upx_resume || return 1
@@ -534,7 +568,7 @@ _opkg_repair_status() {
   bak="${st}.bak.corrupt.$(date +%Y%m%d%H%M%S)"
   cp -a "$st" "$bak" 2>/dev/null || true
   info "  Бэкап: $bak"
-  fixed="/tmp/nfqws-opkg-status-$$.fixed"
+  fixed=$(menu_mktemp opkg-status) || return 1
   read -r n0 n1 <<EOF || true
 $(tr -d '\000' < "$st" 2>/dev/null | awk -v out="$fixed" '
   BEGIN { RS=""; ORS="\n\n" }
