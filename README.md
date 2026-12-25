@@ -8,7 +8,7 @@
 
 Репозиторий также служит хранилищем готовых **стратегий** обхода DPI, **blobs** и **lists**.
 
-- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.6**) — ядро меню
+- Скрипт: [`nfqws-menu.sh`](nfqws-menu.sh) (текущая версия **0.3.7**) — ядро меню
 - Модули: [`modules/`](modules/) — тяжёлые части меню, качаются по требованию
 - Стратегии: [`strategies/`](strategies/)
 - Hosts: [`hosts`](hosts)
@@ -411,6 +411,17 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 ---
 
 ## Changelog
+
+### 0.3.7
+
+- **Устранение утечек памяти, `tmpfs` и дочерних процессов**:
+  - `strategies/lua/zapret-auto.lua`: добавлены метаданные `autostate_meta` с лимитом `AUTOSTATE_MAX_PER_KEY = 2048` записей на `askey` и TTL `AUTOSTATE_TTL = 3600` с (вытеснение просроченных записей, затем более старой половины без изменения структуры `autostate[askey][hostkey]`).
+  - `modules/hosts.sh` (`hosts_checked_apply()`): `hosts_cleanup_workers()` в `trap EXIT` останавливает фоновых воркеров (и `pkill -TERM -P` при наличии), ждёт `wait` и затем удаляет `$tx_hosts_dir`.
+  - `nfqws-menu.sh`: `upd_abort()` завершает дочерние `curl`/`wget` через `pkill -TERM -P` (если доступен); `backup_file()` и `replace_file()` поддерживают необязательный лимит `keep` (по умолчанию `5`).
+  - `modules/lists.sh`: для `rkn.list` лимит бэкапов снижен до `2` (`~3.8 MB` вместо `~9.5 MB`); `menu_mktemp` в `update_ipset_list()` и `update_rkn_list()` перенесён после ранних выходов/отмен; добавлен `rm -f "$tmp"` при сбое `_clean_downloaded_list`.
+  - `modules/strategy.sh`, `modules/tgws.sh`, `modules/dns.sh`: убраны утечки временных файлов в `list_repo_blobs()`, `prepare_strategy()`, `tg_ws_proxy_rs_install()`, `owrt_bind_domains_to_port()` и `load_dot_doh_strategy()`.
+  - `modules/service.sh` (`service_upx_compress()`): цикл сжатия обёрнут в подоболочку с `trap` на удаление `log_one` при `EXIT`/`HUP`/`INT`/`TERM`.
+  - `tests/regression.sh`: добавлены проверки лимита `backup_file ... 2` и отсутствия утечек временных файлов в `list_repo_blobs`, `owrt_bind_domains_to_port`, `tg_ws_proxy_rs_install`, `update_ipset_list`, `update_rkn_list`.
 
 ### 0.3.6
 

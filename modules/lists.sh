@@ -78,7 +78,6 @@ update_ipset_list() {
   need_nfqws_installed || return
 
   local choice tmp
-  tmp=$(menu_mktemp ipset) || return 1
 
   echo
   printf '%s\n' "${RED}${BOLD}${LBL_IPSET_WARN1}${NC}"
@@ -99,6 +98,7 @@ update_ipset_list() {
   esac
 
   pick_nfqws_ver 1 || return 0
+  tmp=$(menu_mktemp ipset) || return 1
 
   local versions="$NFQWS_VER" ver url rc=0
   [ "$versions" != both ] || versions="1 2"
@@ -139,7 +139,7 @@ _rkn_apply_for_ver() {
   conf=$(nfqws_conf_path "$ver")
 
   if [ "$skip_dl" -eq 0 ]; then
-    mkdir -p "${dest%/*}" && replace_file "$src_tmp" "$dest" || return 1
+    mkdir -p "${dest%/*}" && replace_file "$src_tmp" "$dest" 2 || return 1
     info "Записано: $dest ($cnt строк)"
     need_restart=1
   fi
@@ -173,8 +173,7 @@ update_rkn_list() {
   need_nfqws_installed || return
   pick_nfqws_ver 1 || return 0
 
-  local tmp
-  tmp=$(menu_mktemp rkn) || return 1
+  local tmp=""
   local versions="$NFQWS_VER" ver check_dest skip_download=1 keep="" rc=0
   [ "$versions" != both ] || versions="1 2"
   _LIST_CLEAN_COUNT=0
@@ -188,6 +187,7 @@ update_rkn_list() {
   done
 
   if [ "$skip_download" -eq 0 ]; then
+    tmp=$(menu_mktemp rkn) || return 1
     info "Скачивание rkn.list (zapret4rocket, ~2 МБ) ..."
     # Сначала GitHub raw; зеркала — если raw недоступен (DPI)
     local _old_max="$CURL_MAX_TIME" _old_wget="$WGET_TIMEOUT" _ok=0 _u
@@ -225,7 +225,7 @@ update_rkn_list() {
       return 1
     fi
 
-    _clean_downloaded_list "$tmp" || return 1
+    _clean_downloaded_list "$tmp" || { rm -f "$tmp"; return 1; }
   fi
 
   for ver in $versions; do
@@ -235,6 +235,6 @@ update_rkn_list() {
     esac
     _rkn_apply_for_ver "$ver" "$tmp" "$_LIST_CLEAN_COUNT" "$skip_download" || rc=1
   done
-  rm -f "$tmp"
+  [ -z "$tmp" ] || rm -f "$tmp"
   return "$rc"
 }

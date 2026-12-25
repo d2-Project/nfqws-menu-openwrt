@@ -13,7 +13,7 @@
 set -e
 trap '' USR1 2>/dev/null || true
 
-SCRIPT_VERSION="0.3.6"
+SCRIPT_VERSION="0.3.7"
 
 RAW_BASE="https://raw.githubusercontent.com/d2-Project/nfqws-menu-openwrt/main"
 
@@ -987,22 +987,22 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="61342b3e19973ca0"
+MODULES_BUILD="e49ffbb1e0f983b8"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
 awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
 blobs 8126669c6cc60e2685c33b9af57a8ee5633552df88a715df4e3f436cc67fed59
-dns a79fc161645da578c23d5355d687374d5224df6aefaa32b8f3055f44670f750a
+dns d42b4b78253edb1a18604063776d2bfa196c0d3591168d84f2df3ffb8c3096ef
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
-hosts 2debdf461f5ebc294a3f2bf2e7c18b7430006def9c690bd055e6d6237ffd5f48
+hosts 438b60308b8353d4530caaeb0c8b5cc083550b2af81f64a747ad8c0b7af950cd
 install 7a006a37583c62050641c79e4a017b43e80668aabafbaf7451048313bec2e8f8
-lists 2a8fe802e146b5647897b890de8ba418c01359f9df29b8b0e3d5fe56a1994571
+lists 9d6831accec4fd55ddf1668519bcc8115b5a34a0c98a745b0a3d3fe3952a7f7d
 magitrickle ee7f35e227819b4632c97d90b06d7b1dfd8947cb83a18a78ad18bd16fd5464fb
-service 4ece2bfa95e2b9809899ad5056591eb8d201f0dc0f17e2464e6f61f35c86a198
-strategy 1114b694551290a0e0f18c8f944e27e50cae9836da6ecedca5f3357f650d86ae
+service b0b604eb77dff34dd39546abaeed433b1b11d8d1c5d15b1051d988d68a8d4528
+strategy 586c132b024c52a4ddb10f27742881e3a8eafa7d9e0f5b092e989457b910bcf0
 telemt 385be94c57028f785e4d6deb05cd52150ff2e45b9d95e33147423c77cb74a7da
-tgws 30277b87409994f0457a920a60293e836234cabf7d3b6997a0c2787bface572f
+tgws 79ea56f70ab0f99e886df458eb36d39e8e5de94a22b0f6880d25cbaf0f514d7a
 "
 
 # Зависимости модуля: что должно быть подключено до него.
@@ -1228,9 +1228,11 @@ service_restart() {
   "$init" restart >/dev/null 2>&1
 }
 
-# Бэкап файла с меткой времени
+# Бэкап файла с меткой времени ($2 = сколько копий хранить, по умолчанию 5)
 backup_file() {
-  local f="$1" stamp n=0 dest old
+  local f="$1" keep="${2:-5}" stamp n=0 dest old skip
+  case "$keep" in ''|*[!0-9]*|0) keep=5 ;; esac
+  skip=$((keep - 1))
   LAST_BACKUP=""
   [ -f "$f" ] || return 0
   stamp=$(date +%Y%m%d%H%M%S) || return 1
@@ -1247,15 +1249,15 @@ backup_file() {
     [ -f "$old" ] || continue
     case "${old#"$f.bak."}" in *[!0-9.]*) continue ;; esac
     [ "$old" = "$dest" ] || printf '%s\n' "$old"
-  done | sort -r | sed '1,4d' | while IFS= read -r old; do
+  done | sort -r | if [ "$skip" -gt 0 ]; then sed "1,${skip}d"; else cat; fi | while IFS= read -r old; do
     rm -f "$old" || warn "Не удалось удалить $old"
   done
 }
 
 replace_file() {
-  local src="$1" dest="$2" stage="$2.new.$$"
+  local src="$1" dest="$2" keep="${3:-5}" stage="$2.new.$$"
   [ -s "$src" ] || return 1
-  if cp "$src" "$stage" && backup_file "$dest" && mv -f "$stage" "$dest"; then
+  if cp "$src" "$stage" && backup_file "$dest" "$keep" && mv -f "$stage" "$dest"; then
     return 0
   fi
   rm -f "$stage"
@@ -2622,7 +2624,10 @@ upd_release_tag_any() {   # $1 = owner/repo
 
 upd_abort() {
   local pid
-  for pid in $2; do kill "$pid" 2>/dev/null || true; done
+  for pid in $2; do
+    command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  done
   rm -f "$1" "$1".* 2>/dev/null || true
   exit 0
 }

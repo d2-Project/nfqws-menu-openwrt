@@ -561,4 +561,47 @@ if have_sha256; then
     [ "$actual_build" = "$MODULES_BUILD" ]
   )
 fi
+
+echo 'Memory and temp leak regression checks'
+(
+  echo rkn > "$sandbox/keep.txt"
+  for i in 1 2 3 4; do backup_file "$sandbox/keep.txt" 2; done
+  set -- "$sandbox/keep.txt".bak.*
+  [ "$#" = 2 ]
+)
+(
+  ensure_single_instance
+  # list_repo_blobs with fresh cache must not leak repo-blobs.*
+  echo "stun.bin" > /tmp/nfqws-repo-blobs.list
+  list_repo_blobs >/dev/null
+  rm -f /tmp/nfqws-repo-blobs.list
+  set -- "$MENU_TMP_DIR"/repo-blobs.*
+  [ ! -e "$1" ]
+  # owrt_bind_domains_to_port empty args must not leak uci-*
+  reject owrt_bind_domains_to_port "" ""
+  set -- "$MENU_TMP_DIR"/uci-*
+  [ ! -e "$1" ]
+  # tg_ws_proxy_rs_install failed download must not leak tgws-install.*
+  tg_ws_proxy_rs_choose_variant() { TG_WS_PROXY_RS_UPX=0; return 0; }
+  download_sh_validated() { return 1; }
+  reject tg_ws_proxy_rs_install
+  set -- "$MENU_TMP_DIR"/tgws-install.*
+  [ ! -e "$1" ]
+  # update_ipset_list cancel must not leak ipset.*
+  update_ipset_list <<EOF >/dev/null
+0
+EOF
+  set -- "$MENU_TMP_DIR"/ipset.*
+  [ ! -e "$1" ]
+  # update_rkn_list failed clean must not leak rkn.*
+  rm -f "$(rkn_list_path 2)"
+  pick_nfqws_ver() { NFQWS_VER=2; }
+  download_file_progress() { printf 'x' > "$2"; }
+  wc() { echo 200000; }
+  _clean_downloaded_list() { return 1; }
+  reject update_rkn_list
+  set -- "$MENU_TMP_DIR"/rkn.*
+  [ ! -e "$1" ]
+  upd_cleanup
+)
 echo 'OK'

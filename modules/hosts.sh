@@ -101,8 +101,18 @@ hosts_https_ok() {
 
 hosts_checked_apply() (
   action="$1"
+  pids=""
   tx_hosts_dir=$(mktemp -d /tmp/nfqws-hosts.XXXXXX) || return 1
-  trap 'rm -rf "$tx_hosts_dir"' EXIT
+  hosts_cleanup_workers() {
+    for _hp in $pids; do
+      command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$_hp" 2>/dev/null || true
+      kill "$_hp" 2>/dev/null || true
+    done
+    for _hp in $pids; do wait "$_hp" 2>/dev/null || true; done
+    pids=""
+    rm -rf "$tx_hosts_dir"
+  }
+  trap 'hosts_cleanup_workers' EXIT
   trap 'exit 1' HUP INT TERM
   if ! curl --version >/dev/null 2>&1; then
     error "Для проверки HTTPS требуется curl."

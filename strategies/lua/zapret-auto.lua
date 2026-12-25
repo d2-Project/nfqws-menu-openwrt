@@ -23,6 +23,10 @@ function standard_hostkey(desync)
 	return hostkey
 end
 
+local AUTOSTATE_MAX_PER_KEY = 2048
+local AUTOSTATE_TTL = 3600
+local autostate_meta = {}
+
 -- per-host storage
 -- arg: key - a string - table name inside autostate table. to allow multiple orchestrator instances to use single host storage
 -- arg: hostkey - hostkey generator function name
@@ -47,13 +51,49 @@ function automate_host_record(desync)
 	DLOG("automate: host record key 'autostate."..askey.."."..hostkey.."'")
 	if not autostate then
 		autostate = {}
+		autostate_meta = {}
 	end
 	if not autostate[askey] then
 		autostate[askey] = {}
+		autostate_meta[askey] = { count = 0, seen = {} }
+	elseif not autostate_meta[askey] then
+		local cnt = 0
+		for _ in pairs(autostate[askey]) do cnt = cnt + 1 end
+		autostate_meta[askey] = { count = cnt, seen = {} }
 	end
+	local meta = autostate_meta[askey]
+	local now = os.time()
 	if not autostate[askey][hostkey] then
+		if meta.count >= AUTOSTATE_MAX_PER_KEY then
+			local kept = 0
+			for k in pairs(autostate[askey]) do
+				if now - (meta.seen[k] or 0) > AUTOSTATE_TTL then
+					autostate[askey][k] = nil
+					meta.seen[k] = nil
+				else
+					kept = kept + 1
+				end
+			end
+			meta.count = kept
+			if meta.count >= AUTOSTATE_MAX_PER_KEY then
+				local items = {}
+				for k in pairs(autostate[askey]) do
+					items[#items + 1] = { k = k, t = meta.seen[k] or 0 }
+				end
+				table.sort(items, function(a, b) return a.t < b.t end)
+				local drop = math.floor(meta.count / 2)
+				for i = 1, drop do
+					local dk = items[i].k
+					autostate[askey][dk] = nil
+					meta.seen[dk] = nil
+				end
+				meta.count = meta.count - drop
+			end
+		end
 		autostate[askey][hostkey] = {}
+		meta.count = meta.count + 1
 	end
+	meta.seen[hostkey] = now
 	return autostate[askey][hostkey]
 end
 -- per-connection storage

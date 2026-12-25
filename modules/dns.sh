@@ -361,9 +361,9 @@ _fetch_geohide_domains() {
 
 owrt_bind_domains_to_port() {
   local doms="$1" port="$2" count=0 rtmp ctmp
+  [ -n "$doms" ] && [ -n "$port" ] || return 1
   rtmp=$(menu_mktemp uci-routes) || return 1
   ctmp=$(menu_mktemp uci-batch) || { rm -f "$rtmp"; return 1; }
-  [ -n "$doms" ] && [ -n "$port" ] || return 1
   owrt_dns_routes > "$rtmp" || { rm -f "$rtmp"; return 1; }
   count=$(printf '%s\n' "$doms" | tr '[:space:]' '\n' | awk -F'|' -v port="$port" -v cmdf="$ctmp" '
     FILENAME == ARGV[1] {
@@ -818,7 +818,10 @@ load_dot_doh_strategy() {
     rm -f "$tmp"
     strategy_retarget_paths "$dest"
     if ! grep -qE '^[[:space:]]*#DNS' "$dest" 2>/dev/null; then
-      { printf '%s\n' '#DNS'; cat "$dest"; } > "${dest}.n" && mv "${dest}.n" "$dest"
+      { printf '%s\n' '#DNS'; cat "$dest"; } > "${dest}.n" && mv "${dest}.n" "$dest" || {
+        rm -f "${dest}.n"
+        return 1
+      }
     fi
     info "Стратегия dns_filter_nfqws${ver} скачана с GitHub."
     return 0

@@ -766,6 +766,20 @@ apply_strategy() {
 }
 
 prepare_strategy() {
+  local rc=0 _own_tmp=""
+  if [ -z "${_STRATEGY_DL_TMP:-}" ]; then
+    _own_tmp=$(menu_mktemp strategy) || return 1
+    _STRATEGY_DL_TMP="$_own_tmp"
+  fi
+  _prepare_strategy_impl "$@" || rc=$?
+  if [ -n "$_own_tmp" ]; then
+    rm -f "$_own_tmp"
+    _STRATEGY_DL_TMP=""
+  fi
+  return "$rc"
+}
+
+_prepare_strategy_impl() {
   local ver="$1" conf_name="$2" stage="$3" conf_path conf_dest tmp had_rkn=0 rkn_path
   local cache_file saved_isp saved_v6
 
@@ -1058,14 +1072,13 @@ EOF
 list_repo_blobs() {
   # 1) strategies/blobs/SHA256SUMS  2) GitHub API  3) встроенный fallback
   local cache="/tmp/nfqws-repo-blobs.list"
-  local cache_tmp
-  cache_tmp=$(menu_mktemp repo-blobs) || return 1
-  local list
+  local cache_tmp list
 
   if _cache_is_fresh "$cache" 3600; then
     cat "$cache"
     return 0
   fi
+  cache_tmp=$(menu_mktemp repo-blobs) || return 1
 
   if ensure_blobs_sha256sums; then
     list=$(awk 'NF >= 2 {

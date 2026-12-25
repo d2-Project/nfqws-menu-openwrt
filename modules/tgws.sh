@@ -340,10 +340,11 @@ tg_ws_proxy_rs_choose_variant() {
 tg_ws_proxy_rs_install() {
   local url="https://raw.githubusercontent.com/${TG_WS_PROXY_RS_REPO}/main/install.sh"
   local script out rc upx_arg='' bin_size size_text esc
-  script=$(menu_mktemp tgws-install) || return 1
   tg_ws_proxy_rs_choose_variant || return 1
   [ "$TG_WS_PROXY_RS_UPX" = "1" ] && upx_arg='--upx'
+  script=$(menu_mktemp tgws-install) || return 1
   if ! download_sh_validated "$url" "$script" 20000; then
+    rm -f "$script"
     error "Не удалось скачать целый install.sh — проверьте доступ к GitHub / зеркалам."
     return 1
   fi

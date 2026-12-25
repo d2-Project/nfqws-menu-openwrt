@@ -250,43 +250,47 @@ service_upx_compress() {
   if [ -z "$runnable" ]; then
     warn "Сжимать нечего: все кандидаты — запущенные сервисы."
   else
-    log=$(mktemp /tmp/upx-menu.XXXXXX 2>/dev/null) || log=""
-    log_one=$(menu_mktemp upx-one 2>/dev/null) || log_one=""
-    [ -z "$log" ] || : > "$log"
-    info "Сжатие (может занять несколько минут)..."
-    for b in $runnable; do
-      info "UPX: $b"
-      if [ -n "$log_one" ]; then
-        if upx --lzma --best "$b" > "$log_one" 2>&1; then
-          cat "$log_one"
-        else
-          cat "$log_one"
+    (
+      log=$(mktemp /tmp/upx-menu.XXXXXX 2>/dev/null) || log=""
+      log_one=$(menu_mktemp upx-one 2>/dev/null) || log_one=""
+      trap '[ -z "$log_one" ] || rm -f "$log_one"' EXIT
+      trap 'exit 1' HUP INT TERM
+      [ -z "$log" ] || : > "$log"
+      info "Сжатие (может занять несколько минут)..."
+      for b in $runnable; do
+        info "UPX: $b"
+        if [ -n "$log_one" ]; then
+          if upx --lzma --best "$b" > "$log_one" 2>&1; then
+            cat "$log_one"
+          else
+            cat "$log_one"
+            warn "UPX не сжал $b (не критично)."
+            failed_n=$((failed_n + 1))
+          fi
+          [ -z "$log" ] || cat "$log_one" >> "$log"
+        elif ! upx --lzma --best "$b"; then
           warn "UPX не сжал $b (не критично)."
           failed_n=$((failed_n + 1))
         fi
-        [ -z "$log" ] || cat "$log_one" >> "$log"
-      elif ! upx --lzma --best "$b"; then
-        warn "UPX не сжал $b (не критично)."
-        failed_n=$((failed_n + 1))
-      fi
-    done
-    [ -z "$log_one" ] || rm -f "$log_one"
-    if [ -n "$log" ]; then
-      n_err=$(grep -cE "$err_re" "$log" 2>/dev/null || true)
-      case "$n_err" in ''|*[!0-9]*) n_err=0 ;; esac
-      if [ "$n_err" -gt 0 ] || [ "$failed_n" -gt 0 ]; then
-        echo
-        if [ "$n_err" -gt 0 ]; then
-          warn "Файлы с ошибками UPX ($n_err):"
-          grep -E "$err_re" "$log" 2>/dev/null | sed 's/^/  /' || true
+      done
+      [ -z "$log_one" ] || rm -f "$log_one"
+      if [ -n "$log" ]; then
+        n_err=$(grep -cE "$err_re" "$log" 2>/dev/null || true)
+        case "$n_err" in ''|*[!0-9]*) n_err=0 ;; esac
+        if [ "$n_err" -gt 0 ] || [ "$failed_n" -gt 0 ]; then
+          echo
+          if [ "$n_err" -gt 0 ]; then
+            warn "Файлы с ошибками UPX ($n_err):"
+            grep -E "$err_re" "$log" 2>/dev/null | sed 's/^/  /' || true
+          else
+            warn "UPX завершился с ошибкой на $failed_n файл(ах)."
+          fi
+          info "Полный лог: $log"
         else
-          warn "UPX завершился с ошибкой на $failed_n файл(ах)."
+          rm -f "$log" 2>/dev/null || true
         fi
-        info "Полный лог: $log"
-      else
-        rm -f "$log" 2>/dev/null || true
       fi
-    fi
+    ) || true
   fi
 
   upx_resume || return 1
