@@ -256,6 +256,7 @@ ui_apply_lang() {
       LBL_7="Смена активных fake:blob"
       LBL_8="Обновление hosts"
       LBL_9="Управление DoT/DoH"
+      LBL_17="Задержка flow offload"
       LBL_88="Удаление пакетов"
       LBL_99="Обновить скрипт"
       LBL_00="Выход"
@@ -298,6 +299,7 @@ ui_apply_lang() {
       LBL_7="Switch active fake:blob"
       LBL_8="Update hosts file"
       LBL_9="Manage DoT/DoH DNS"
+      LBL_17="Delay flow offload"
       LBL_88="Remove packages"
       LBL_99="Update this script"
       LBL_00="Exit"
@@ -2949,6 +2951,7 @@ run_menu_choice() {
     # 15/16 — алиасы старой нумерации (совместимость)
     13|15) module_need telemt || return 1; menu_telemt ;;
     14|16) module_need tgws || return 1; menu_tg_ws_proxy_rs ;;
+    17) module_need flow-offload || return 1; menu_flow_offload ;;
     S|s) menu_service ;;
     U|u) module_need service || return 1; opkg_upgrade_all ;;
     77) menu_change_language; return 0 ;;
@@ -2995,6 +2998,7 @@ main_menu() {
     echo "      12. MagiTrickle"
     echo "      13. luci-app-telemt (MTProxy)"
     echo "      14. TG WS Proxy Rust"
+    echo "      17. $LBL_17"
     echo
     printf '%s\n' "${CYAN}${BOLD}[::]  ${LBL_REMOVE} [${GREEN}S${CYAN}${BOLD}]  |  ${LBL_LANG} [${GREEN}77${CYAN}${BOLD}]${NC}"
     echo "      88. $LBL_88"
@@ -3082,6 +3086,7 @@ resolve_menu_arg() {
     12|magitrickle|magi) printf '%s\n' "12" ;;
     13|15|telemt|telemt-panel) printf '%s\n' "13" ;;
     14|16|tgws|tg-ws|tgwsrs|tg-ws-proxy|tg-ws-proxy-rs) printf '%s\n' "14" ;;
+    17|flow-offload|flowoffload|offload) printf '%s\n' "17" ;;
     s|service) printf '%s\n' "S" ;;
     u|upgrade|opkg-upgrade) printf '%s\n' "U" ;;
     77|lang|language) printf '%s\n' "77" ;;
@@ -3111,6 +3116,7 @@ menu_cli_help() {
   echo "  12 magitrickle|magi       MagiTrickle"
   echo "  13 telemt                 luci-app-telemt (MTProxy)"
   echo "  14 tgws|tg-ws-proxy-rs    TG WS Proxy Rust"
+  echo "  17 flow-offload           delay flow offload for nfqws2"
   echo "  S  service                service tools"
   echo "  U  u|upgrade              upgrade packages"
   echo "  77 lang                   interface language"

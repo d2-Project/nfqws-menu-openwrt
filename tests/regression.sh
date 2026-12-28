@@ -604,4 +604,48 @@ EOF
   [ ! -e "$1" ]
   upd_cleanup
 )
+
+echo 'Flow offload delayed rule, nfqws2 limits and template restore'
+(
+  FLOW_OFFLOAD_TEMPLATE="$sandbox/flow-ruleset.uc"
+  FLOW_OFFLOAD_FIREWALL_INIT="$sandbox/flow-firewall"
+  FLOW_OFFLOAD_LOG="$sandbox/flow-firewall.log"
+  export FLOW_OFFLOAD_LOG
+  cat > "$FLOW_OFFLOAD_TEMPLATE" <<'EOF'
+{% for rule in fw4.forward_rules %}
+		meta l4proto { tcp, udp } flow offload @ft;
+{% endfor %}
+EOF
+  cat > "$FLOW_OFFLOAD_FIREWALL_INIT" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$FLOW_OFFLOAD_LOG"
+EOF
+  chmod +x "$FLOW_OFFLOAD_FIREWALL_INIT"
+  iptables() {
+    printf '%s\n' \
+      '-A nfqws_post -o wan -p tcp -m connbytes --connbytes 1:64 --connbytes-mode packets --connbytes-dir original -j NFQUEUE --queue-num 300 --queue-bypass' \
+      '-A nfqws_pre -i wan -p tcp -m connbytes --connbytes 1:15 --connbytes-mode packets --connbytes-dir reply -j NFQUEUE --queue-num 300 --queue-bypass'
+  }
+  ip6tables() { :; }
+  [ "$(flow_offload_limits)" = "64 15" ]
+  [ "$(flow_offload_thresholds)" = "65 16" ]
+  flow_offload_apply_rule
+  grep -qF 'meta l4proto { tcp, udp } ct original packets ge 65 ct reply packets ge 16 flow offload @ft;' "$FLOW_OFFLOAD_TEMPLATE"
+  flow_offload_is_patched
+  [ "$(cat "$FLOW_OFFLOAD_LOG")" = restart ]
+  flow_offload_remove_rule
+  grep -qF 'meta l4proto { tcp, udp } flow offload @ft;' "$FLOW_OFFLOAD_TEMPLATE"
+  reject flow_offload_is_patched
+  [ "$(wc -l < "$FLOW_OFFLOAD_LOG")" -eq 2 ]
+  iptables() { :; }
+  [ "$(flow_offload_limits)" = "0 0" ]
+  [ "$(flow_offload_thresholds)" = "128 128" ]
+  flow_offload_apply_rule
+  grep -qF 'meta l4proto { tcp, udp } ct original packets ge 128 ct reply packets ge 128 flow offload @ft;' "$FLOW_OFFLOAD_TEMPLATE"
+  rm -f "$FLOW_OFFLOAD_TEMPLATE"
+  reject flow_offload_apply_rule
+  [ "$(resolve_menu_arg 17)" = 17 ]
+  [ "$(resolve_menu_arg flow-offload)" = 17 ]
+  [ "$(resolve_menu_arg offload)" = 17 ]
+)
 echo 'OK'
