@@ -94,6 +94,7 @@ menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
 | `magitrickle.sh` | 12 | ~3 |
 | `telemt.sh` | 13 — MTProxy | ~11 |
 | `tgws.sh` | 14 — TG WS Proxy Rust | ~31 |
+| `flow-offload.sh` | 17 — задержка flow offload для nfqws2 | ~7 |
 | `service.sh` | S / U / 88 — UPX, зеркала, opkg, удаление | ~20 |
 
 Как это работает:
@@ -134,6 +135,7 @@ menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
 | 12. MagiTrickle | нативный пакет (opkg/apk-фид, сервис `/etc/init.d/magitrickle`) |
 | 13. luci-app-telemt | нативный пакет MTProxy + веб-интерфейс LuCI (`luci-app-telemt` + `telemt`) |
 | 14. tg-ws-proxy-rs | нативная ветка установщика (LuCI, `/usr/bin`, `/etc/init.d/tg-ws-proxy-rs`) |
+| 17. flow offload | задержка `ct original/reply packets` в шаблоне `fw4` для nfqws2 |
 
 Проверено на реальном устройстве: Xiaomi Mi Router R3, OpenWrt 24.10.1 (mipsel_24kc, fw4).
 
@@ -171,6 +173,7 @@ menu        # /usr/bin/menu → /usr/bin/nfqws-menu.sh
       12. MagiTrickle
       13. luci-app-telemt (MTProxy)
       14. TG WS Proxy Rust
+      17. Задержка flow offload
 
 [::]  СЕРВИС [S]  |  Language: RU|EN [77]
       88. Удаление пакетов
@@ -368,6 +371,19 @@ MTProto-прокси на C с веб-интерфейсом LuCI ([Medvedolog/l
 - **проверка связи до выдачи ссылки** — `resPQ` от DC Telegram, то есть вся цепочка, а не «порт открыт».
 
 Пути: `/usr/bin/tg-ws-proxy-rs`, `/etc/init.d/tg-ws-proxy-rs`, конфиги `/etc/tg-ws-proxy-rs/`.
+
+### 17. Задержка flow offload (nfqws2)
+
+Патч для OpenWrt с `firewall4`: правило `flow offload @ft` в `/usr/share/firewall4/templates/ruleset.uc` получает условие по числу пакетов в обоих направлениях. Пороги берутся из текущих правил `nfqws2` (`--connbytes` и `--connbytes-dir` в `iptables`/`ip6tables`), с запасом +1; если правила не найдены, используется порог `128/128`.
+
+Пункт меню:
+
+- **Применить / обновить задержку** - заменить правило `flow offload @ft` на `ct original packets ge N ct reply packets ge M flow offload @ft` и перезапустить `firewall`;
+- **Вернуть стандартное правило** - восстановить `meta l4proto { tcp, udp } flow offload @ft`.
+
+Шаблон принадлежит пакету `firewall4` и может быть заменён при обновлении прошивки; после обновления запустите пункт **17** снова или отключите flow offloading в LuCI.
+
+CLI: `menu 17` или `menu flow-offload`.
 
 ### S. Сервисные утилиты
 

@@ -256,6 +256,7 @@ ui_apply_lang() {
       LBL_7="Смена активных fake:blob"
       LBL_8="Обновление hosts"
       LBL_9="Управление DoT/DoH"
+      LBL_17="Задержка flow offload"
       LBL_88="Удаление пакетов"
       LBL_99="Обновить скрипт"
       LBL_00="Выход"
@@ -298,6 +299,7 @@ ui_apply_lang() {
       LBL_7="Switch active fake:blob"
       LBL_8="Update hosts file"
       LBL_9="Manage DoT/DoH DNS"
+      LBL_17="Delay flow offload"
       LBL_88="Remove packages"
       LBL_99="Update this script"
       LBL_00="Exit"
@@ -987,7 +989,7 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="e49ffbb1e0f983b8"
+MODULES_BUILD="701de721018dd1dc"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
@@ -995,6 +997,7 @@ awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
 blobs 8126669c6cc60e2685c33b9af57a8ee5633552df88a715df4e3f436cc67fed59
 dns d42b4b78253edb1a18604063776d2bfa196c0d3591168d84f2df3ffb8c3096ef
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
+flow-offload 18de3470acb24d53d23aa1e78d788f56d117ce3754a2f2e6670ce28e7db06b4f
 hosts 438b60308b8353d4530caaeb0c8b5cc083550b2af81f64a747ad8c0b7af950cd
 install 7a006a37583c62050641c79e4a017b43e80668aabafbaf7451048313bec2e8f8
 lists 9d6831accec4fd55ddf1668519bcc8115b5a34a0c98a745b0a3d3fe3952a7f7d
@@ -2949,6 +2952,7 @@ run_menu_choice() {
     # 15/16 — алиасы старой нумерации (совместимость)
     13|15) module_need telemt || return 1; menu_telemt ;;
     14|16) module_need tgws || return 1; menu_tg_ws_proxy_rs ;;
+    17) module_need flow-offload || return 1; menu_flow_offload ;;
     S|s) menu_service ;;
     U|u) module_need service || return 1; opkg_upgrade_all ;;
     77) menu_change_language; return 0 ;;
@@ -2995,6 +2999,7 @@ main_menu() {
     echo "      12. MagiTrickle"
     echo "      13. luci-app-telemt (MTProxy)"
     echo "      14. TG WS Proxy Rust"
+    echo "      17. $LBL_17"
     echo
     printf '%s\n' "${CYAN}${BOLD}[::]  ${LBL_REMOVE} [${GREEN}S${CYAN}${BOLD}]  |  ${LBL_LANG} [${GREEN}77${CYAN}${BOLD}]${NC}"
     echo "      88. $LBL_88"
@@ -3082,6 +3087,7 @@ resolve_menu_arg() {
     12|magitrickle|magi) printf '%s\n' "12" ;;
     13|15|telemt|telemt-panel) printf '%s\n' "13" ;;
     14|16|tgws|tg-ws|tgwsrs|tg-ws-proxy|tg-ws-proxy-rs) printf '%s\n' "14" ;;
+    17|flow-offload|flowoffload|offload) printf '%s\n' "17" ;;
     s|service) printf '%s\n' "S" ;;
     u|upgrade|opkg-upgrade) printf '%s\n' "U" ;;
     77|lang|language) printf '%s\n' "77" ;;
@@ -3111,6 +3117,7 @@ menu_cli_help() {
   echo "  12 magitrickle|magi       MagiTrickle"
   echo "  13 telemt                 luci-app-telemt (MTProxy)"
   echo "  14 tgws|tg-ws-proxy-rs    TG WS Proxy Rust"
+  echo "  17 flow-offload           delay flow offload for nfqws2"
   echo "  S  service                service tools"
   echo "  U  u|upgrade              upgrade packages"
   echo "  77 lang                   interface language"
