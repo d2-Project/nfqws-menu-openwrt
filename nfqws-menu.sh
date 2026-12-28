@@ -989,7 +989,7 @@ MODULES_LOADED=" "
 
 # Отпечаток сборки модулей: меняется при любом изменении modules/*.sh.
 # Кэш модулей действителен только при совпадении — номер версии тут не нужен.
-MODULES_BUILD="e49ffbb1e0f983b8"
+MODULES_BUILD="701de721018dd1dc"
 
 # имя модуля и sha256 его файла — заполняется генератором при сборке
 MODULES_SUMS="
@@ -997,6 +997,7 @@ awg 3c6c9d1a00efb6d310e1c2b490652031370bc2c0ec5624de1ce5239bd85563d4
 blobs 8126669c6cc60e2685c33b9af57a8ee5633552df88a715df4e3f436cc67fed59
 dns d42b4b78253edb1a18604063776d2bfa196c0d3591168d84f2df3ffb8c3096ef
 dpi-detector 9772811240d308ac5447be64774859e4c1cfab31655bdc055aef7740b9a8c2cc
+flow-offload 18de3470acb24d53d23aa1e78d788f56d117ce3754a2f2e6670ce28e7db06b4f
 hosts 438b60308b8353d4530caaeb0c8b5cc083550b2af81f64a747ad8c0b7af950cd
 install 7a006a37583c62050641c79e4a017b43e80668aabafbaf7451048313bec2e8f8
 lists 9d6831accec4fd55ddf1668519bcc8115b5a34a0c98a745b0a3d3fe3952a7f7d
